@@ -848,6 +848,7 @@ StagesView::StagesView()
     mTree.setRootItem(mRoot.get());
     mTree.setRootItemVisible(false);
     mTree.setTitle(TRANS("Stages"));
+    if (auto* vp = mTree.getViewport()) vp->setWantsKeyboardFocus(false);   // Tab stops on the list, not on its scroll area too
     mTree.setDescription(TRANS("Up and Down Arrow move through the stages. Right Arrow shows who is playing, Left Arrow hides it. Enter joins the stage."));
     mTreeKeys.onKey = [this](const juce::KeyPress& k) {
         if (k.isKeyCode(juce::KeyPress::returnKey) && ! k.getModifiers().isAnyModifierKeyDown() && mSelectedId.isNotEmpty()) {
@@ -1302,6 +1303,8 @@ void StagesView::flash(const juce::String& note)
     mNote = note;
     mNoteUntil = juce::Time::getMillisecondCounter() + 4000;
     updateStatus();
+    // shown for a few seconds, so say it too ("Enter your name first.", "That stage is full.")
+    ScreenReaderAnnouncer::announce(this, note, true);
 }
 
 void StagesView::showNotice(const juce::String& text)

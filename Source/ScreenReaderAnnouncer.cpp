@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
 
 #include "ScreenReaderAnnouncer.h"
+#include <iostream>
 
 #if JUCE_WINDOWS
 #include "ScreenReaderWindows.h"
@@ -9,10 +10,18 @@
 namespace ScreenReaderAnnouncer
 {
 
+// For testing only: SONO_FOCUS_LOG=1 also prints everything the app asks the screen reader to say.
+static void logSpeech (const char* kind, const juce::String& text)
+{
+    static const bool on = juce::SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+    if (on) std::cout << "SPEAK " << kind << " [" << text << "]" << std::endl;
+}
+
 void announce (juce::Component* source, const juce::String& text, bool interrupt)
 {
     if (text.trim().isEmpty())
         return;
+    logSpeech ("announce", text);
 
 #if JUCE_WINDOWS
     void* provider = nullptr;
@@ -39,6 +48,7 @@ void announce (juce::Component* source, const juce::String& text, bool interrupt
 
 void announceSelectedItem (const juce::String& text, bool interrupt)
 {
+    logSpeech ("item", text);
 #if JUCE_WINDOWS
     if (text.isNotEmpty())
         sonoWindowsJawsSay (text.toWideCharPointer(), interrupt);

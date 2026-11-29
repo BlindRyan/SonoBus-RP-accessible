@@ -92,6 +92,13 @@ public:
     void showStagesTab();
     void showTabForTest(int index) { mConnectTab->setCurrentTabIndex(index); }   // test aid (SB_UI_CMD)
     void setBrowseOnly(bool browse);   // in a stage: the stage list alone, no connect forms
+
+    // Ctrl+Tab and Ctrl+Shift+Tab move between the Public stages, Recent stages and
+    // Private stage tabs from anywhere in this view.
+    struct TabKeys : public KeyListener {
+        std::function<bool(const KeyPress&)> onKey;
+        bool keyPressed(const KeyPress& k, Component*) override { return onKey && onKey(k); }
+    } mTabKeys;
     StagesView * getStagesView() const { return mStagesView.get(); }
 
     String getServerHostText() const { return mServerHostEditor->getText(); }

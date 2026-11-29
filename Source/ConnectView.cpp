@@ -3,6 +3,7 @@
 // Modifications Copyright (C) 2026 Jason Buecker (Random Planet)
 
 #include "SonoAccessibility.h"
+#include "ScreenReaderAnnouncer.h"
 #include "SbChooserCombo.h"
 #include "ConnectView.h"
 #include "StagesView.h"
@@ -137,6 +138,8 @@ publicGroupsListModel(this)
         auto vp = std::make_unique<FormViewport>();
         vp->onResize = [this] { if (mServerConnectContainer) layoutServerForm(); };
         mServerConnectViewport = std::move(vp);
+        mServerConnectViewport->setTitle(TRANS("Private stage"));
+        mServerConnectViewport->setWantsKeyboardFocus(false);   // Tab goes to the fields inside
     }
     mPublicServerConnectViewport = std::make_unique<Viewport>();
     {
@@ -581,14 +584,36 @@ publicGroupsListModel(this)
     setFocusContainerType(FocusContainerType::keyboardFocusContainer);
     mConnectTab->setFocusContainerType(FocusContainerType::none);
     mConnectTab->getTabbedButtonBar().setFocusContainerType(FocusContainerType::none);
-    mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(true);
-    mConnectTab->setWantsKeyboardFocus(true);
+    // The tab buttons take focus; the strip and the tab panel around them would only be
+    // empty stops for a screen reader.
+    mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
+    mConnectTab->setWantsKeyboardFocus(false);
+    mConnectTab->setTitle(TRANS("Connect"));
+    mConnectTab->getTabbedButtonBar().setTitle(TRANS("Ways to connect"));
     for (int i=0; i < mConnectTab->getTabbedButtonBar().getNumTabs(); ++i) {
         if (auto tabbut = mConnectTab->getTabbedButtonBar().getTabButton(i)) {
             tabbut->setWantsKeyboardFocus(true);
             tabbut->setRadioGroupId(2);
+            tabbut->addKeyListener(&SonoAccessibility::spacePressesButton());
+            // say plainly what each tab is: the public list is labelled just "STAGES"
+            auto * content = mConnectTab->getTabContentComponent(i);
+            if (content == mStagesView.get()) tabbut->setTitle(TRANS("Public stages"));
+            else if (content == mRecentsContainer.get()) tabbut->setTitle(TRANS("Recent stages"));
+            else if (content == mServerConnectViewport.get()) tabbut->setTitle(TRANS("Private stage"));
         }
     }
+    mTabKeys.onKey = [this](const KeyPress& k) {
+        if (!k.isKeyCode(KeyPress::tabKey) || !k.getModifiers().isCtrlDown() || mBrowseOnly) return false;
+        auto & bar = mConnectTab->getTabbedButtonBar();
+        const int n = bar.getNumTabs();
+        if (n < 2) return false;
+        const int step = k.getModifiers().isShiftDown() ? -1 : 1;
+        const int next = (mConnectTab->getCurrentTabIndex() + step + n) % n;
+        mConnectTab->setCurrentTabIndex(next);
+        if (auto * tabbut = bar.getTabButton(next)) tabbut->grabKeyboardFocus();   // the screen reader says the tab
+        return true;
+    };
+    addKeyListener(&mTabKeys);
 
 
     mTabsReady = true;
@@ -2496,6 +2521,7 @@ void ConnectView::connectWithInfo(const AooServerConnectionInfo & info, bool all
 
         showServerInfo(false);
         mServerStatusLabel->setVisible(true);
+        ScreenReaderAnnouncer::announce(this, TRANS("Type your name before you connect."), true);   // shown in red, so say it too
         return;
     }
     else {
