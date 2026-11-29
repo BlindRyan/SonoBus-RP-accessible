@@ -267,13 +267,13 @@ publicGroupsListModel(this)
 
     mServerInstrumentStaticLabel = std::make_unique<Label>("serverinstst", TRANS("Instrument:"));
     configServerLabel(mServerInstrumentStaticLabel.get());
+    mServerInstrumentStaticLabel->setAccessible(false); // the chooser next to it carries this name
     mServerInstrumentStaticLabel->setMinimumHorizontalScale(1.0f);
     mServerInstrumentCombo = std::make_unique<SbChooserCombo>("instrument");
     mServerInstrumentCombo->setTitle(TRANS("Instrument"));
     mServerInstrumentCombo->setEditableText(true);   // the list is a help; anything can be typed
     mServerInstrumentCombo->addItemList(instrumentChoices(), 1);
     mServerInstrumentCombo->setTextWhenNothingSelected(TRANS("choose or type"));
-    mServerUserStaticLabel->setAccessible(false); // the text field next to it carries this name
     mServerInstrumentCombo->setTooltip(TRANS("Shown to other players, for example in the stage list"));
     mServerInstrumentHelpLabel = std::make_unique<Label>("instrumenthelp", TRANS("Pick one from the list, or type your own."));
     mServerInstrumentHelpLabel->setFont(13);
@@ -307,6 +307,7 @@ publicGroupsListModel(this)
 
 
     mServerUserStaticLabel = std::make_unique<Label>("serveruserst", TRANS("Your Displayed Name:"));
+    mServerUserStaticLabel->setAccessible(false); // the text field next to it carries this name
     configServerLabel(mServerUserStaticLabel.get());
     mServerUserStaticLabel->setMinimumHorizontalScale(1.0f);
 
