@@ -39,6 +39,7 @@ public:
     std::function<juce::String()> currentStage;   // the stage this player is in, empty when in none
     std::function<int()> currentPort;             // the connection port of that stage, 0 when unknown
     std::function<juce::String()> stageUserName;  // the name this player has on the stage it is in
+    std::function<juce::String(int)> channelLimitRefusal;   // why a stage with that channel limit cannot be joined as set up now; empty = fine
 
     SbConnectBar& connectBar() { return mBar; }   // name, instrument, the selected stage and Connect
 

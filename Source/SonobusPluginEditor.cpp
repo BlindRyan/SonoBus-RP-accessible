@@ -1967,6 +1967,12 @@ void SonobusAudioProcessorEditor::choiceButtonSelected(SonoChoiceButton *comp, i
         processor.setMainReverbModel((SonobusAudioProcessor::ReverbModel) ident);
     }
     else if (comp == mSendChannelsChoice.get()) {
+        const String why = processor.sbChannelLimitRefusal(processor.sbSendChannelsWanted(ident));
+        if (why.isNotEmpty()) {   // more channels than the stage takes: the choice stays as it was
+            mSendChannelsChoice->setSelectedId(processor.getSendChannels(), dontSendNotification);
+            showPopTip(why, 8000, mSendChannelsChoice.get(), 260);
+            return;
+        }
         float fval = processor.getValueTreeState().getParameter(SonobusAudioProcessor::paramSendChannels)->convertTo0to1(ident);
         processor.getValueTreeState().getParameter(SonobusAudioProcessor::paramSendChannels)->setValueNotifyingHost(fval);
         updateLayout();
@@ -3567,7 +3573,7 @@ void SonobusAudioProcessorEditor::showConnectPopup(bool flag)
 
         const bool inStage = processor.isConnectedToServer() && processor.getCurrentJoinedGroup().isNotEmpty();
         mConnectView->setBrowseOnly(inStage);
-        if (inStage) mConnectView->showStagesTab();
+        mConnectView->showStagesTab();   // the window always opens on Stages
 
         mConnectView->setVisible(true);
 
@@ -3803,6 +3809,14 @@ bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
             mConnectView->escapePressed();
             gotone = true;
         }
+    }
+    else if (mConnectView->isVisible() && mConnectView->connectKeyPressed(key)) {
+        gotone = true;   // tab-switch keys while the focus sits outside the Connect window
+    }
+    else if (mConnectView->isVisible() && key.isKeyCode(KeyPress::tabKey)
+             && ! mConnectView->isParentOf(Component::getCurrentlyFocusedComponent())) {
+        mConnectView->focusFirstInTab();   // the main window behind it takes no Tab stops
+        gotone = true;
     }
 
     // Soundboard hotkeys.

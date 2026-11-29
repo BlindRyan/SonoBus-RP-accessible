@@ -481,6 +481,7 @@ protected:
     void setupChildren(ChannelGroupView * pvf);
 
     void showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth);
+    bool refusedByStageLimit(int moreChannels, Component * showAt);
     void showEffects(int index, bool flag, Component * fromView=nullptr);
     void showMonitorEffects(int index, bool flag, Component * fromView=nullptr);
     void showInputReverbView(bool flag, Component * fromView=nullptr);

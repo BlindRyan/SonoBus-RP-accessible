@@ -79,6 +79,33 @@ bool HubStageDirectory::post(const std::string& path, const std::string& json, i
 #endif
 }
 
+// The directory owns the genre list: "genres" in its public stage list. A directory that sends none, or cannot be
+// reached, leaves the hub on the list it has.
+bool HubStageDirectory::fetchGenres() {
+    const juce::String url = juce::String(mBase) + "api/1/stages";
+    juce::String body;
+#if JUCE_LINUX || JUCE_MAC || JUCE_WINDOWS
+    int rc = 0;
+    body = runCurl({ "curl", "-4", "-sS", "-f", "--connect-timeout", "8", "--max-time", "15", url }, rc);
+    if (rc != 0) return false;
+#else
+    std::unique_ptr<juce::InputStream> in(juce::URL(url).createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress).withConnectionTimeoutMs(10000)));
+    if (in == nullptr) return false;
+    body = in->readEntireStreamAsString();
+#endif
+    const auto v = juce::JSON::parse(body);
+    if (v.getDynamicObject() == nullptr) return false;
+    std::vector<std::string> genres;
+    if (const auto* ga = v["genres"].getArray())
+        for (const auto& g : *ga) if (g.isString()) genres.push_back(g.toString().toStdString());
+    const std::string before = sb_hub_gui::hub_settings::stageGenreChoices();
+    sb_hub_gui::hub_settings::setDirectoryGenres(genres);
+    const std::string now = sb_hub_gui::hub_settings::stageGenreChoices();
+    if (genres.empty()) std::cout << "[HUB-STAGES] the directory sent no genre list: the built-in list stays\n";
+    else if (now != before) std::cout << "[HUB-STAGES] genre list from the directory: " + now + "\n";
+    return true;
+}
+
 std::string HubStageDirectory::checkinJson() {
     const auto st = mHub.stageSettings();
     const auto snap = mHub.snapshotForUI();
@@ -86,6 +113,7 @@ std::string HubStageDirectory::checkinJson() {
     const bool showNames = st.names == 1 || (st.names == 0 && !locked);
     std::string players, instruments;   // always sent; names_public says whether the public list may show them
     std::string onStage, pings, channels;   // per player, from what the hub already knows: seconds on stage, ping in ms (null unknown), channels sent
+    std::string versions, systems, daws;    // per player, the app as it reported it (for the directory operator; "" = not reported)
     const int64_t nowMs = juce::Time::currentTimeMillis();
     for (const auto& p : snap.peers) {
         const char* sep = players.empty() ? "" : ",";
@@ -96,6 +124,8 @@ std::string HubStageDirectory::checkinJson() {
         onStage += sep + (p.joinedAtMs > 0 ? std::to_string((long long) juce::jlimit((int64_t) 0, (int64_t) 8640000, (nowMs - p.joinedAtMs) / 1000)) : std::string("null"));
         pings += sep + (rtt > 0.0f ? std::to_string(juce::jlimit(0, 9999, juce::roundToInt(rtt))) : std::string("null"));
         channels += sep + std::to_string(juce::jlimit(0, 64, p.recvChannels));
+        const auto app = SonobusHubServer::playerApp(p.clientVersion, p.clientOs, p.clientPlugin);
+        versions += sep + jsonText(app.version); systems += sep + jsonText(app.system); daws += sep + jsonText(app.daw);
     }
 #if JUCE_MAC
     const char* os = "Mac";
@@ -115,6 +145,7 @@ std::string HubStageDirectory::checkinJson() {
     j += std::string(",\"locked\":") + (locked ? "true" : "false");
     j += ",\"players\":[" + players + "],\"instruments\":[" + instruments + "],\"count\":" + std::to_string((int) snap.peers.size());
     j += ",\"on_stage_s\":[" + onStage + "],\"ping_ms\":[" + pings + "],\"channels\":[" + channels + "]";
+    j += ",\"player_versions\":[" + versions + "],\"player_systems\":[" + systems + "],\"player_daws\":[" + daws + "]";
     j += std::string(",\"names_public\":") + (showNames ? "true" : "false");
     j += ",\"max_players\":" + std::to_string(st.maxPlayers) + ",\"max_channels\":" + std::to_string(st.maxChannels);
     j += ",\"version\":" + jsonText(SONOBUS_HUB_VERSION) + ",\"os\":" + jsonText(os);
@@ -154,10 +185,13 @@ void HubStageDirectory::run() {
     std::string heldWhy;   // the hold last acted on
     std::string lastOutcome;   // the check-in outcome last logged
     mHostId = sb_hub_gui::hub_settings::hostId();
+    int64_t genresAt = 0;   // next read of the directory's genre list
     while (!threadShouldExit()) {
         const auto st = mHub.stageSettings();
         const uint64_t gen = mHub.stageSettingsGeneration();
         const int64_t now = juce::Time::currentTimeMillis();
+        // A few times a day, sooner again while the directory does not answer. Listed or not: the choice is made first.
+        if (now >= genresAt) genresAt = now + (fetchGenres() ? 6 * 3600 : 600) * (int64_t) 1000;
         if (!mListed && lastOutcome == "listed") lastOutcome.clear();   // the listing was taken down: the next outcome is news
         if (!st.list) {
             mHub.takePeakPlayers(); mPendingPeak = 0;   // nothing is reported while the stage is not listed

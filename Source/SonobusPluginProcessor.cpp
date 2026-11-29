@@ -1889,7 +1889,7 @@ void SonobusAudioProcessor::initializeAoo(int udpPort)
         if (!sbLaunchRejoinWanted()) mInitialAutoReconnectDone = true;   // the user left the room before quitting
         if (getAutoReconnectToLast() && !mInitialAutoReconnectDone.load()) {
             sbAfter(500, [this]() {
-                if (mAooClient && !isConnectedToServer() && !mInitialAutoReconnectDone.load() && mServerConnectInFlight.get() == 0 && !mPendingReconnect) {
+                if (mAooClient && getAutoReconnectToLast() && !isConnectedToServer() && !mInitialAutoReconnectDone.load() && mServerConnectInFlight.get() == 0 && !mPendingReconnect) {
                     if (mLaunchConnectRequested.load()) {   // Command-line connect owns the launch
                         if (sbDiagOn()) fprintf(stderr, "[SB-CONNECT] aoo client ready: launch connect requested -> skip auto-reconnect\n");
                         return;
@@ -2194,10 +2194,12 @@ bool SonobusAudioProcessor::sbLanRouteFor(const String & host, int port, String 
 }
 
 // One stage ping before the connection: a hub at this player's own site answers with its local address
-// ("/sb/stage/pong h:token i:players i:max [s:lanHost i:lanPort]"). At most 250 ms; older hubs answer without it.
-bool SonobusAudioProcessor::sbAskHubForLanAddress(const String & host, int port, String & lanHost, int & lanPort, bool & answered)
+// ("/sb/stage/pong h:token i:players i:max [s:lanHost i:lanPort] i:maxChannels"). At most 250 ms; older hubs answer
+// without it. maxChannels: the stage's channel limit per player, 0 = none, -1 = not said.
+bool SonobusAudioProcessor::sbAskHubForLanAddress(const String & host, int port, String & lanHost, int & lanPort, bool & answered, int & maxChannels)
 {
     answered = false;
+    maxChannels = -1;
     DatagramSocket sock (false);
     if (! sock.bindToPort (0)) return false;
     char pkt[28] = { 0 };
@@ -2229,8 +2231,9 @@ bool SonobusAudioProcessor::sbAskHubForLanAddress(const String & host, int port,
             if (it != msg.ArgumentsEnd() && it->IsString()) {
                 lanHost = String (CharPointer_UTF8 (it->AsString())).trim();
                 ++it;
-                if (it != msg.ArgumentsEnd() && it->IsInt32()) lanPort = it->AsInt32();
+                if (it != msg.ArgumentsEnd() && it->IsInt32()) { lanPort = it->AsInt32(); ++it; }
             }
+            if (it != msg.ArgumentsEnd() && it->IsInt32()) maxChannels = jlimit(0, MAX_CHANNELS, (int) it->AsInt32());
         } catch (const osc::Exception &) { continue; }
         return lanHost.isNotEmpty() && lanPort > 0 && lanPort <= 65535;
     }
@@ -2290,8 +2293,9 @@ bool SonobusAudioProcessor::connectToServer(const String & hostAsAsked, int port
     // A hub at this site that told us its local address earlier: go there directly when it answers
     mRouteTypedKey = hostAsAsked + ":" + String(portAsAsked);
     {   // Ask first: at the hub's own site the very first join already takes the local network
-        String askHost; int askPort = 0; bool answered = false;
-        const bool told = sbAskHubForLanAddress(hostAsAsked, portAsAsked, askHost, askPort, answered);
+        String askHost; int askPort = 0; bool answered = false; int askMaxChannels = -1;
+        const bool told = sbAskHubForLanAddress(hostAsAsked, portAsAsked, askHost, askPort, answered, askMaxChannels);
+        mStageMaxChannels = jmax(0, askMaxChannels);
         sbLanRoutesLoad();
         bool changed = false;
         {
@@ -2303,6 +2307,18 @@ bool SonobusAudioProcessor::connectToServer(const String & hostAsAsked, int port
         }
         if (changed) sbLanRoutesSave();
         if (sbDiagOn()) fprintf(stderr, "[SB-LANROUTE] asked %s: %s\n", mRouteTypedKey.toRawUTF8(), told ? (askHost + ":" + String(askPort)).toRawUTF8() : (answered ? "not at the hub's site" : "no answer"));
+    }
+    {   // More channels than the stage takes: stay out and say why. Nothing rejoins on its own.
+        const int limit = mStageMaxChannels.load(), sending = sbSendChannelsWanted();
+        if (limit > 0 && sending > limit) {
+            if (sbDiagOn()) fprintf(stderr, "[SB-CONNECT] not connecting to %s: sending %d channels, the stage allows %d\n", mRouteTypedKey.toRawUTF8(), sending, limit);
+            mUserConnectRetriesLeft = 0;
+            mLaunchConnectRequested = false;
+            mInitialAutoReconnectDone = true;
+            mRemovedByHost = true;   // cleared by the next connect the user asks for
+            clientListeners.call(&SonobusAudioProcessor::ClientListener::sbRemovedFromStage, this, String(), sbChannelLimitText(limit, sending));
+            return false;
+        }
     }
     {
         String lanHost; int lanPort = 0;
@@ -2374,6 +2390,35 @@ bool SonobusAudioProcessor::connectToServer(const String & hostAsAsked, int port
     if (retval >= 0) mUserConnectRetriesLeft = 0;
     return retval >= 0;
 }
+int SonobusAudioProcessor::sbSendChannelsWanted(int sendMode)
+{
+    if (sendMode < 0) sendMode = mSendChannels.get();
+    if (sendMode > 0) return sendMode;   // mono or stereo: mixed down
+    int total = 0;
+    for (int cgi = 0; cgi < mInputChannelGroupCount && cgi < MAX_CHANGROUPS; ++cgi) total += mInputChannelGroups[cgi].params.numChannels;
+    if (! isHostedMixModeEnabled()) {   // on a hub stage these are mixed in, never added
+        if (mSendMet.get()) total += 1;
+        if (mSendPlaybackAudio.get()) total += mFilePlaybackChannelGroup.params.numChannels;
+        if (mSendSoundboardAudio.get()) total += soundboardChannelProcessor->getFileSourceNumberOfChannels();
+    }
+    return total;
+}
+
+String SonobusAudioProcessor::sbChannelLimitText(int limit, int sending)
+{
+    return (limit == 1 ? TRANS("This stage allows up to 1 channel per player.")
+                       : TRANS("This stage allows up to LIMIT channels per player.").replace("LIMIT", String(limit)))
+         + " " + TRANS("You're sending COUNT.").replace("COUNT", String(sending))
+         + " " + TRANS("Reduce your input channels and join again.");
+}
+
+String SonobusAudioProcessor::sbChannelLimitRefusal(int sending)
+{
+    const int limit = mStageMaxChannels.load();
+    if (limit <= 0 || sending <= limit || ! mIsConnectedToServer || ! isHostedMixModeEnabled()) return {};
+    return sbChannelLimitText(limit, sending);
+}
+
 bool SonobusAudioProcessor::connectToServerUser(const String & host, int port, const String & username, const String & passwd)
 {
     mUserConnectRetriesLeft = 10;
@@ -10865,6 +10910,9 @@ bool SonobusAudioProcessor::handleReceivedPacket(const char * buf, int nbytes, E
 // Hub -> one player at the moment the host removes them: "/sb/hxremoved s:reason".
 #define SONOBUS_MSG_HXREMOVED "/hxremoved"
 #define SONOBUS_MSG_HXREMOVED_LEN 10
+// Hub -> a player after its join, and everyone when it changes: "/sb/hxlimit i:maxChannels", the channel limit per player.
+#define SONOBUS_MSG_HXLIMIT "/hxlimit"
+#define SONOBUS_MSG_HXLIMIT_LEN 8
 // Hub -> one WAN player: "/sb/fwprobe/req h:token i:udpPort i:serverPort" — probe the hub's ports from outside.
 #define SONOBUS_MSG_FWPROBEREQ "/fwprobe/req"
 #define SONOBUS_MSG_FWPROBEREQ_LEN 12
@@ -10892,6 +10940,7 @@ enum {
     SONOBUS_MSGTYPE_HXCOLOR,
     SONOBUS_MSGTYPE_HXSENDMUTESTATE,   
     SONOBUS_MSGTYPE_HXREMOVED,
+    SONOBUS_MSGTYPE_HXLIMIT,
     SONOBUS_MSGTYPE_FWPROBEREQ   
 };
 
@@ -11027,6 +11076,13 @@ static int32_t sonobusOscParsePattern(const char *msg, int32_t n, int32_t & rett
         {
             rettype = SONOBUS_MSGTYPE_HXREMOVED;
             offset += SONOBUS_MSG_HXREMOVED_LEN;
+            return offset;
+        }
+        else if (n >= (offset + SONOBUS_MSG_HXLIMIT_LEN)
+            && !memcmp(msg + offset, SONOBUS_MSG_HXLIMIT, SONOBUS_MSG_HXLIMIT_LEN))
+        {
+            rettype = SONOBUS_MSGTYPE_HXLIMIT;
+            offset += SONOBUS_MSG_HXLIMIT_LEN;
             return offset;
         }
         else if (n >= (offset + SONOBUS_MSG_FWPROBEREQ_LEN)
@@ -11370,6 +11426,22 @@ bool SonobusAudioProcessor::handleOtherMessage(EndpointState * endpoint, const c
             if (mRemovedByHost.exchange(true)) return true;   // The hub says it twice
             mInitialAutoReconnectDone = true;
             clientListeners.call(&SonobusAudioProcessor::ClientListener::sbRemovedFromStage, this, group, why);
+            return true;
+        }
+        else if (type == SONOBUS_MSGTYPE_HXLIMIT) {
+            // The stage's channel limit per player (0 = none). Only the hub may say so. Control path only.
+            auto it = message.ArgumentsBegin();
+            if (it == message.ArgumentsEnd() || !it->IsInt32() || !isHostedMixModeEnabled()) return true;
+            const int limit = jlimit(0, MAX_CHANNELS, (int) it->AsInt32());
+            bool fromHub = false;
+            {
+                const ScopedReadLock sl(mCoreLock);
+                for (auto* p : mRemotePeers) {
+                    if (p && p->userName == mHubPeerUsername && p->endpoint && p->endpoint->ipaddr == endpoint->ipaddr) { fromHub = true; break; }
+                }
+            }
+            if (fromHub && mStageMaxChannels.exchange(limit) != limit && sbDiagOn())
+                fprintf(stderr, "[SB-LIMIT] the stage allows %d channels per player\n", limit);
             return true;
         }
         else if (type == SONOBUS_MSGTYPE_HXSENDMUTESTATE) {
@@ -14884,6 +14956,12 @@ int SonobusAudioProcessor::getHostCallbackBlock() const
     return last > 0 ? last : getBlockSize();
 }
 
+int SonobusAudioProcessor::getHostInterfaceBuffer(bool & atLeast) const
+{
+    atLeast = mHostIfaceFrames > 0 && mHostIfaceAtLeast;
+    return mHostIfaceFrames > 0 ? mHostIfaceFrames : getHostCallbackBlock();
+}
+
 bool SonobusAudioProcessor::getHostInterfaceMs(float & inMs, float & outMs, bool & exact) const
 {
     if (mHostIfaceMethod == 0 || mHostIfaceInMs < 0.0f || mHostIfaceOutMs < 0.0f) return false;
@@ -14896,14 +14974,16 @@ void SonobusAudioProcessor::refreshHostInterfaceMs()
     const double sr = getSampleRate();
     const int bs = getHostCallbackBlock();
     if (sr <= 0.0 || bs <= 0) return;
+    const int maxBlock = getBlockSize();   // the largest call the host announced
     const uint32 now = Time::getMillisecondCounter();
-    if (sr == mHostIfaceRate && bs == mHostIfaceBlock && mHostIfaceStampMs != 0 && now - mHostIfaceStampMs < 30000) return;
-    mHostIfaceRate = sr; mHostIfaceBlock = bs; mHostIfaceStampMs = now;
+    if (sr == mHostIfaceRate && bs == mHostIfaceBlock && maxBlock == mHostIfaceMaxBlock && mHostIfaceStampMs != 0 && now - mHostIfaceStampMs < 30000) return;
+    mHostIfaceRate = sr; mHostIfaceBlock = bs; mHostIfaceMaxBlock = maxBlock; mHostIfaceStampMs = now;
     float in = -1.0f, out = -1.0f; int method = 0; String dev;
     std::string trace;
+    int ioFrames = bs; bool ioKnown = false;
 #if JUCE_MAC
     std::string name;
-    method = sbProcessInterfaceLatency(sr, bs, in, out, name, trace);
+    method = sbProcessInterfaceLatency(sr, bs, maxBlock, in, out, name, trace, ioFrames, ioKnown);
     dev = String::fromUTF8(name.c_str());
 #endif
     {   // Every lookup, what was asked and found (iface.log, 256 kB, rotated once)
@@ -14911,23 +14991,27 @@ void SonobusAudioProcessor::refreshHostInterfaceMs()
         struct stat st; if (stat(lp.c_str(), &st) == 0 && st.st_size > 256 * 1024) { std::rename(lp.c_str(), (lp + ".1").c_str()); }
         if (FILE* f = fopen(lp.c_str(), "a")) {
             fprintf(f, "%s [SB-IFACE-LOOKUP] host block %d (max %d) @ %.0f: %s\n", Time::getCurrentTime().formatted("%Y-%m-%d %H:%M:%S").toRawUTF8(),
-                    bs, getBlockSize(), sr, trace.empty() ? "no lookup on this system" : trace.c_str());
+                    bs, maxBlock, sr, trace.empty() ? "no lookup on this system" : trace.c_str());
             fclose(f);
         }
     }
     if (method == 0) {   // Only the host buffer is known, once each way
         in = out = (float) (1000.0 * bs / sr);
         method = 3; dev = "host buffer";
+        ioFrames = bs; ioKnown = false;
     }
-    const bool changed = method != mHostIfaceMethod || dev != mHostIfaceDevice
+    // Only call sizes known: a host that announced larger calls may run a larger buffer and split it
+    const bool atLeast = !ioKnown && ioFrames < maxBlock;
+    const bool changed = method != mHostIfaceMethod || dev != mHostIfaceDevice || ioFrames != mHostIfaceFrames || atLeast != mHostIfaceAtLeast
                       || std::abs(in - mHostIfaceInMs) > 0.05f || std::abs(out - mHostIfaceOutMs) > 0.05f;
     mHostIfaceInMs = in; mHostIfaceOutMs = out; mHostIfaceMethod = method; mHostIfaceDevice = dev;
+    mHostIfaceFrames = ioFrames; mHostIfaceAtLeast = atLeast;
     if (!changed) return;
     static const char* const how[] = { "-", "process devices", "matching running device", "host buffer only" };
     char line[400];
-    snprintf(line, sizeof(line), "%s [SB-IFACE] device='%s' in=%.2fms out=%.2fms (%s) host=%d@%.0f\n",
+    snprintf(line, sizeof(line), "%s [SB-IFACE] device='%s' in=%.2fms out=%.2fms (%s) host=%d@%.0f buffer%s%d\n",
              Time::getCurrentTime().formatted("%Y-%m-%d %H:%M:%S").toRawUTF8(), dev.toRawUTF8(), (double) in, (double) out,
-             how[method], bs, sr);
+             how[method], bs, sr, atLeast ? ">=" : "=", ioFrames);
     if (sbDiagOn()) fputs(line, stderr);
     const std::string lp = sbLogDir() + "/auto.log";   // Same small file as the buffer decisions (1 MB cap)
     struct stat st; if (stat(lp.c_str(), &st) == 0 && st.st_size > 1024 * 1024) { std::rename(lp.c_str(), (lp + ".1").c_str()); }

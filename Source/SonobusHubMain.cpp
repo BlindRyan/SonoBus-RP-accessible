@@ -10,7 +10,7 @@
 // resolved HERE, before the server is constructed; the SB_AOO_* keys are then
 // setenv()'d in-process because the AOO sink reads them once per process.
 //
-// Usage: see printUsage() (`sonobus-hub --help`).
+// Usage: see printUsage() (`sonobus-rp-hub --help`).
 
 #include "SonobusHubCompat.h"
 #include "SonobusHubServer.h"
@@ -19,9 +19,11 @@
 #endif
 #if defined(_WIN32)
 #include <io.h>
+#include <shellapi.h>
 #endif
 #include "SonobusHubSettings.h"
 #include "SonobusHubUpdater.h"
+#include "SonobusHubRename.h"
 #include "SonobusHubGeo.h"
 #include "SonobusHubWeb.h"   // Status page
 #include "SonobusHubDirectory.h"   // Stage directory listing
@@ -38,6 +40,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 #include <atomic>
 #include <chrono>
 
@@ -87,6 +90,8 @@ static void printUsage(const char* progname) {
               << "  --version               Show the version and exit\n"
               << "  --install-update <url> [sha256]\n"
               << "                          Download a hub package, install it over this copy, and exit\n"
+              << "  --allow-firewall        Windows: allow this program in Windows Firewall (asks for an\n"
+              << "                          administrator), then exit\n"
               << "  --help                  Show this help\n"
               << "  --nogui                 Mac and Windows: run without a window (Linux never opens one)\n\n"
               << "Settings file:\n"
@@ -285,6 +290,17 @@ static void attachParentConsole() {
 }
 #endif
 
+#if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
+// A window can only be made in a session that has a desktop (not in a service, a background task or a remote shell).
+static bool sessionHasDesktop() {
+    const HWINSTA station = GetProcessWindowStation();
+    USEROBJECTFLAGS flags; memset(&flags, 0, sizeof(flags));
+    DWORD n = 0;
+    if (station == nullptr || !GetUserObjectInformationW(station, UOI_FLAGS, &flags, sizeof(flags), &n)) return true;
+    return (flags.dwFlags & WSF_VISIBLE) != 0;
+}
+#endif
+
 static constexpr int kExitNotSetUp = 78;
 
 static std::string askLine(const char* prompt) {
@@ -413,6 +429,22 @@ int main(int argc, char* argv[]) {
     // Never die of SIGPIPE. On Darwin a UDP send raises it only when the SOCKET itself was killed under us
     // (SOF_DEFUNCT / SS_CANTSENDMORE: an NECP verdict, not a vanished peer; see healEpipeSockets). Complements the
     // SO_NOSIGPIPE settings in the server: a hub launched through LaunchServices otherwise dies silently (signal 13).
+    sb_hub_gui::hub_rename::continueUnderOwnName(argv);   // Mac: started through the program's former name
+#if defined(_WIN32)
+    // The command line as UTF-8 whatever the system's code page (a settings folder under any user name).
+    static std::vector<std::string> wideArgs;
+    static std::vector<char*> wideArgv;
+    {
+        int n = 0;
+        if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &n)) {
+            for (int i = 0; i < n; ++i) wideArgs.push_back(juce::String(wide[i]).toStdString());
+            LocalFree(wide);
+            for (auto& s : wideArgs) wideArgv.push_back(s.data());
+            wideArgv.push_back(nullptr);
+            if (n > 0) { argc = n; argv = wideArgv.data(); }
+        }
+    }
+#endif
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
 #endif
@@ -420,7 +452,7 @@ int main(int argc, char* argv[]) {
 #if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--nogui" || arg == "--setup" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "--install-update") {
+        if (arg == "--nogui" || arg == "--setup" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "--install-update" || arg == "--allow-firewall") {
             attachParentConsole();
             break;
         }
@@ -434,7 +466,7 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--settings-file" && i + 1 < argc)
-            settingsFile = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String(argv[++i]));
+            settingsFile = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[++i]));
         else if (arg == "--no-settings") noSettings = true;
         else if (arg == "--wait-for-pid" && i + 1 < argc) waitPid = std::atol(argv[++i]);
     }
@@ -453,7 +485,17 @@ int main(int argc, char* argv[]) {
             std::cout << "[HUB-UPDATE] " << (r.wasOk() ? juce::String("installed") : r.getErrorMessage()) << "\n";
             return r.wasOk() ? 0 : 1;
         }
+#if defined(_WIN32)
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--allow-firewall") return sb_hub_gui::hub_rename::allowInFirewall();
+#endif
     waitForPidExit(waitPid);
+    {
+        bool runsHub = true;   // --setup and --help answer under whatever name they were asked
+        for (int i = 1; i < argc; ++i)
+            if (const std::string arg = argv[i]; arg == "--setup" || arg == "--help" || arg == "-h") runsHub = false;
+        if (runsHub) sb_hub_gui::hub_rename::onStart(argc, argv);
+    }
     hs::migrateOldDataDir();
     const bool ownDataDir = !noSettings && hs::useSettingsFolderAsDataDir(settingsFile);
 
@@ -509,6 +551,10 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--setup") setup = true;
     if (!parseArgs(argc, argv, a, nogui, meta.cliKeys)) return 1;
     hs::applyDefaults(a);
+#if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
+    const bool noDesktop = !nogui && !sessionHasDesktop();
+    if (noDesktop) nogui = true;
+#endif
 
     if (setup) return runSetup(a, meta);
 #if defined(SONOBUS_HUB_NOGUI) || defined(_WIN32)
@@ -519,7 +565,7 @@ int main(int argc, char* argv[]) {
     const bool headless = nogui;   // the window asks for the name itself
   #endif
     if (headless && !noSettings && !meta.loadedFromFile && meta.loadError.empty() && meta.cliKeys.count("group") == 0) {
-        std::cerr << "This hub has not been set up yet. Run: sonobus-hub --setup\n";
+        std::cerr << "This hub has not been set up yet. Run: sonobus-rp-hub --setup\n";
         return kExitNotSetUp;
     }
 #endif
@@ -545,6 +591,12 @@ int main(int argc, char* argv[]) {
                  + " (" + juce::SystemStats::getCpuModel().trim().toStdString() + ", " + std::to_string(juce::SystemStats::getNumCpus()) + " processors, "
                  + std::to_string(juce::SystemStats::getMemorySizeInMegabytes()) + " MB)\n";
     if (ownDataDir) hs::registerWithMainHub();   // after the log is redirected: its line lands in this stage's log
+#if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
+    if (noDesktop) std::cout << "[HUB] this session has no desktop: running without a window, as with --nogui\n";
+#endif
+#if defined(_WIN32)
+    if (!hs::isStage()) sb_hub_gui::hub_rename::checkFirewall(!nogui);   // before the ports open
+#endif
 
     // This hub's identity at the stage directory: created once, kept in the settings file.
     if (hs::ensureStageIdentity(a) && meta.loadedFromFile) {
@@ -576,6 +628,7 @@ int main(int argc, char* argv[]) {
 
     aoo_initialize();
 
+    hs::startStagesWithoutWindow(nogui);
     if (!noSettings) hs::restartStartedStages();   // main hub: the stages that were started run again
     if (!noSettings) hs::startStageWatchdog();     // and a stage that crashes later is started again
 

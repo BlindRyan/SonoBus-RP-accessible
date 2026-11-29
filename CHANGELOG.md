@@ -2,6 +2,30 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-11-29
+
+### SonoBus RP 1.4.1
+
+- Fixed: with "Auto-Reconnect to Last Stage" turned off, SonoBus RP no longer rejoins the last stage at start. With it on, it rejoins only if you quit while you were on the stage (the hover on the option says so).
+- Connect window and the keyboard: it opens on Stages with the cursor in Search; Tab moves through the fields of the open tab and a ring shows where you are; Enter in a field connects; Ctrl+Tab or Cmd+1, 2, 3 (Ctrl on Windows and Linux) switch tabs.
+- A stage can allow a set number of channels per player. If you send more, SonoBus RP tells you before it connects, and on a stage it will not let you add channels beyond the limit.
+- Stages list: the padlock of a locked stage now follows its name, so names line up.
+
+### SonoBus RP Plugins 1.4.1
+
+- The latency hover counts your DAW's full audio buffer on the Mac, also when the DAW hands the plugin smaller pieces. Where that cannot be read (Windows, Linux), it says "at least N samples" instead of a number that is too low.
+- The Connect window keys and the channel limit of SonoBus RP 1.4.1.
+
+### SonoBus RP Hub 1.3.8 (Mac, Linux, Windows beta)
+
+- The program is now called sonobus-rp-hub (on Linux also the service, sonobus-rp-hub). Hubs that update themselves move over in one step; nothing to do by hand.
+- A stage's channel limit now counts: a player who sends more channels than the stage allows is told why and taken off the stage (they can rejoin at once with fewer channels). Players are told the limit before they connect.
+- Previous players keep each player's app version, system and DAW, in the window and on the web page.
+- Port check: if only the audio port is closed, the line turns amber and says what it means (most players still connect; players behind strict routers may not hear or be heard).
+- The Genre choice for a stage comes from the stage directory, so new genres appear without a hub update.
+- Web page sign-in: a computer on your own network is never locked out, and the same wrong password sent again (a browser that saved it) counts as one try.
+- Windows: stages run in the background like on the Mac (no extra window to close by mistake) and come back by themselves when the hub starts again; a hub started without a desktop runs its stages too; folder names in any language work.
+
 ## 2026-11-24
 
 ### SonoBus RP 1.4.0

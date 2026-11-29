@@ -46,7 +46,11 @@ public:
             setNameMissing (false);
             if (onNameChanged) onNameChanged (getPlayerName());
         };
-        mName.onReturnKey = [this] { mName.giveAwayKeyboardFocus(); };   // leaving the field commits
+        mName.onReturnKey = [this] {   // Enter commits the name and connects when Connect can be pressed
+            commitName();
+            if (onConnect && mConnect.isEnabled() && mConnect.isShowing()) onConnect();
+            else mName.giveAwayKeyboardFocus();
+        };
         mName.onFocusLost = [this] { commitName(); };
         mName.onEscapeKey = [this] {
             if (mName.getText() != mCommitted) {
@@ -115,6 +119,8 @@ public:
     {
         if (evenWhileTyping || ! mInstrument.hasKeyboardFocus (true)) mInstrument.setText (instrument, juce::dontSendNotification);
     }
+
+    void setConnectIsTabStop (bool stop) { mConnect.setWantsKeyboardFocus (stop); }
 
     void setNameMissing (bool missing)
     {

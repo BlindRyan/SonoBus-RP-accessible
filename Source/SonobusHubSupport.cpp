@@ -191,7 +191,7 @@ void addCrashReports(std::vector<Entry>& plan, juce::StringArray& notes) {
     for (const auto& item : { std::make_pair(root, juce::String("crash-reports/")), std::make_pair(root.getChildFile("Retired"), juce::String("crash-reports/Retired/")) }) {
         if (!item.first.isDirectory()) continue;
         for (const auto& f : item.first.findChildFiles(juce::File::findFiles, false, "*")) {
-            if (!f.getFileName().startsWithIgnoreCase("sonobus-hub")) continue;
+            if (!f.getFileName().startsWithIgnoreCase("sonobus-rp-hub") && !f.getFileName().startsWithIgnoreCase("sonobus-hub")) continue;
             const juce::Time when = f.getLastModificationTime();
             if (when < oldest) continue;
             if (f.getSize() > kMostCrashBytes) { notes.add(item.second + f.getFileName() + ": left out, too large"); continue; }

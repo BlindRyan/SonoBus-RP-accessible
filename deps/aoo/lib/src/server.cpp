@@ -392,6 +392,7 @@ std::mutex g_sbKickMutex;
 std::vector<std::string> g_sbKickNames;   // closed by the run loop, which owns the client list
 std::atomic<server*> g_sbServer{nullptr};
 std::atomic<int> g_sbStageMaxPlayers{0};
+std::atomic<int> g_sbStageMaxChannels{0};   // per player; 0 = no limit
 // A stage ping that reaches the hub through the hub's own router is answered with the hub's local address too
 std::mutex g_sbLanHintMutex;
 std::string g_sbLanHintGateway, g_sbLanHintPublic, g_sbLanHintHost;
@@ -945,7 +946,8 @@ void server::receive_udp(){
                 if (fn) fn(buf, result, (const struct sockaddr *)&addr.address, (int)addr.length, udpsocket_);
                 continue;
             }
-            // Stage ping: "/sb/stage/ping" h:token -> "/sb/stage/pong" h:token i:players i:maxPlayers.
+            // Stage ping: "/sb/stage/ping" h:token -> "/sb/stage/pong" h:token i:players i:maxPlayers
+            // [s:lanHost i:lanPort] i:maxChannels.
             // No login needed; the reply is about the size of the request.
             if (result >= 14 && result <= 64 && memcmp(buf, "/sb/stage/ping", 14) == 0){
                 try {
@@ -974,6 +976,7 @@ void server::receive_udp(){
                     pong << osc::BeginMessage("/sb/stage/pong") << token << (int32_t)players
                          << (int32_t)g_sbStageMaxPlayers.load(std::memory_order_relaxed);
                     if (!lanHost.empty()) pong << lanHost.c_str() << (int32_t)lanPort;   // older players read only the first three
+                    pong << (int32_t)g_sbStageMaxChannels.load(std::memory_order_relaxed);   // last: older players stop before it
                     pong << osc::EndMessage;
                     sendto(udpsocket_, pong.Data(), (int)pong.Size(), 0, (const struct sockaddr *)&addr.address, addr.length);
                 } catch (const osc::Exception&) {
@@ -1703,6 +1706,9 @@ extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp,
 }
 extern "C" void aoo_sb_set_stage_max_players(int n){
     aoo::net::g_sbStageMaxPlayers.store(n, std::memory_order_relaxed);
+}
+extern "C" void aoo_sb_set_stage_max_channels(int n){
+    aoo::net::g_sbStageMaxChannels.store(n, std::memory_order_relaxed);
 }
 // Closes that player's connection on the server's own thread; the hub keeps them out through the join gate.
 extern "C" void aoo_sb_kick_user(const char* name){

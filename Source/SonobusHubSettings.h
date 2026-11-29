@@ -210,7 +210,11 @@ void clearSinkEnv();
 void applyToHub(SonobusHubServer& hub, const HubLaunchArgs& a);
 // The stage limits and listing settings, live: call after every Save (window and web page).
 void applyStageToHub(SonobusHubServer& hub, const HubLaunchArgs& a);
-const char* stageGenres();   // comma list for the genre choice; the directory's list wins once it is known
+const char* stageGenres();   // built-in comma list for the genre choice, used until the directory's list is known
+// The stage directory owns the genre list. Its list replaces the built-in one for the choice; an empty list changes
+// nothing. Any thread.
+void setDirectoryGenres(const std::vector<std::string>& genres);
+std::string stageGenreChoices();   // comma list for the genre choice: the directory's, else the built-in one
 // First start: give this hub its directory identity (kept in hub_settings.json). True = created, caller saves.
 bool ensureStageIdentity(HubLaunchArgs& a);
 // Resolve the AOO signaling endpoint the hub's own client connects to.
@@ -227,8 +231,8 @@ void resolveServerEndpoint(const HubLaunchArgs& a, std::string& host, int& port)
 // takes it out of the stage directory) and moves the folder to <default folder>/stages-deleted; moving it back
 // brings the stage back. A stage added by path can only be taken off the list.
 // Running = the stage's hub.pid names a live process of this app. Stop = a QUIT file in its folder, which the
-// stage looks for once a second and then quits cleanly. On a Mac a stage with its own folder runs in the
-// background (no Dock icon, no window); a SHOW file opens its window until it is closed. On Linux the stages are
+// stage looks for once a second and then quits cleanly. On a Mac or Windows computer a stage with its own folder
+// runs in the background (no window, no Dock icon); a SHOW file opens its window until it is closed. On Linux the stages are
 // child processes of the main hub inside its service: they stop with it and come back
 // with it. On every system the main hub, at its start, starts the stages again that were started and not stopped
 // by the operator; before an update replaces the program it stops them all, so they come back on the new one.
@@ -250,7 +254,7 @@ struct OtherStage {
     int moveServerPort = 0;          // a lower free pair of the port row starts here; 0 = none
     int players = -1;                // from its status file while it runs; -1 = not known
     double inBytesPerSec = -1.0, outBytesPerSec = -1.0;
-    int portState = -1;              // its port check: 1 open, 2 closed, 0 or 3 no verdict; -1 = not known
+    int portState = -1;              // its port check: 1 open, 2 closed, 4 only the audio port closed, 0 or 3 no verdict; -1 = not known
     int portRuns = 0;                // port checks it has finished since its start
     std::string portText;            // the check's own line
     std::string problem;             // the file cannot be read, or the like
@@ -296,6 +300,7 @@ void writeStageStatus(int players, double inBytesPerSec, double outBytesPerSec,
 bool checkStagePorts(const juce::File& settingsFile, std::string& err);
 void stageQuitByOperator();          // a stage with its own folder, quit in its own window: not started again by the main hub
 void restartStartedStages();         // main hub, at start: the stages that were started and not stopped run again
+void startStagesWithoutWindow(bool yes);   // Windows main hub running without a window: its stages start the same way
 void stopChildStages();              // Linux main hub, at exit: its stages stop with it (they stay marked as started)
 int stopStagesForUpdate();           // main hub, before the program is replaced: every stage stops, marked as started
 // Crash watchdog of the main hub: a started stage that is gone without having stopped in order (no STOPPED file in

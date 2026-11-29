@@ -284,14 +284,16 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
     if (!progress("Unpacking...")) return R::fail("Cancelled");
     runTool({ "/bin/tar", "-xzf", package.getFullPathName(), "-C", work.getFullPathName() }, rc);
     if (rc != 0) return R::fail("Unpack failed");
-    auto staged = work.getChildFile("sonobus-hub/sonobus-hub");
-   #if defined(__aarch64__) || defined(__arm64__)
-    // A package for both processors carries the ARM hub under its own name.
-    {
-        const auto arm = work.getChildFile("sonobus-hub/sonobus-hub-arm64");
-        if (arm.existsAsFile()) staged = arm;
+    // The package also carries the hub under its former name, for hubs that still look for it there.
+    juce::File staged;
+    for (const char* name : { "sonobus-rp-hub", "sonobus-hub" }) {
+        staged = work.getChildFile(name).getChildFile(name);
+       #if defined(__aarch64__) || defined(__arm64__)
+        // A package for both processors carries the ARM hub under its own name.
+        if (const auto arm = work.getChildFile(name).getChildFile(juce::String(name) + "-arm64"); arm.existsAsFile()) staged = arm;
+       #endif
+        if (staged.existsAsFile()) break;
     }
-   #endif
     if (!staged.existsAsFile()) return R::fail("No hub in the download");
 
     // The new binary must run here before the installed copy is touched.
@@ -334,7 +336,11 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
         if (const auto u = z.uncompressTo(stage); u.failed()) return R::fail("Unpack failed: " + u.getErrorMessage());
     }
     juce::File staged;
-    for (const auto& f : stage.findChildFiles(juce::File::findFiles, true, "sonobus-hub.exe")) { staged = f; break; }
+    // The package also carries the hub under its former name, for hubs that still look for it there.
+    for (const char* name : { "sonobus-rp-hub.exe", "sonobus-hub.exe" }) {
+        for (const auto& f : stage.findChildFiles(juce::File::findFiles, true, name)) { staged = f; break; }
+        if (staged != juce::File()) break;
+    }
     if (staged == juce::File()) return R::fail("No hub in the download");
 
     // The new program must run here before the installed copy is touched.

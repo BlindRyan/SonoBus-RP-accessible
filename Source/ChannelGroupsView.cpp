@@ -4205,6 +4205,16 @@ void ChannelGroupsView::clearGroupsPressed()
     GenericItemChooser::launchPopupChooser(items, bounds, dw, callback, -1, dw ? dw->getHeight()-30 : 0);
 }
 
+// On a stage with a channel limit: true, with the reason shown, when that many more send channels would pass it.
+bool ChannelGroupsView::refusedByStageLimit(int moreChannels, Component * showAt)
+{
+    if (mPeerMode || moreChannels <= 0 || processor.getSendChannels() > 0) return false;   // mono and stereo sends are mixed down
+    const String why = processor.sbChannelLimitRefusal(processor.sbSendChannelsWanted() + moreChannels);
+    if (why.isEmpty()) return false;
+    showPopTip(why, 8000, showAt, 260);
+    return true;
+}
+
 void ChannelGroupsView::addGroupPressed()
 {
     if (mPeerMode) return; // not used for it
@@ -4239,6 +4249,7 @@ void ChannelGroupsView::addGroupPressed()
 
     auto callback = [safeThis,totalins,totalouts](GenericItemChooser* chooser,int index) mutable {
         if (!safeThis || index == 0) return;
+        if (safeThis->refusedByStageLimit(index, safeThis->mAddButton.get())) return;
         int insAt = safeThis->processor.getInputGroupCount();
         int chstart = 0;
         if (insAt > 0) {
@@ -4299,6 +4310,7 @@ void ChannelGroupsView::showChangeGroupChannels(int changroup, Component * showf
         int chstart = 0;
         int chcnt;
         safeThis->processor.getInputGroupChannelStartAndCount(changroup, chstart, chcnt);
+        if (safeThis->refusedByStageLimit(index - chcnt, safeSource.getComponent())) return;
         // just set the new channel count
         safeThis->processor.setInputGroupChannelStartAndCount(changroup, chstart, index);
         safeThis->processor.updateRemotePeerUserFormat();
@@ -4676,6 +4688,9 @@ void ChannelGroupsView::inputButtonPressed(Component * source, int index, bool n
             safeThis->processor.setRemotePeerChannelGroupStartAndCount(safeThis->mPeerIndex, changroup, dclitem->startIndex, dclitem->count);
         }
         else {
+            int oldStart = 0, oldCount = 0;
+            safeThis->processor.getInputGroupChannelStartAndCount(changroup, oldStart, oldCount);
+            if (safeThis->refusedByStageLimit(dclitem->count - oldCount, safeSource.getComponent())) return;
             safeThis->processor.setInputGroupChannelStartAndCount(changroup, dclitem->startIndex, dclitem->count);
             //if (safeThis->processor.getInputGroupName(changroup).isEmpty()) {
             //    safeThis->processor.setInputGroupName(changroup, selitem.name);

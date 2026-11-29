@@ -169,6 +169,26 @@ bool sbCaPick(const std::vector<AudioObjectID>& devs, bool input, double hostRat
     return any;
 }
 
+// The I/O buffer this process has set on the devices it runs: inside a host, the host's own buffer setting.
+// 0 = not clear (a listed device is part of an aggregate: its own buffer property is not the host's).
+int sbCaOwnBufferFrames(const std::vector<AudioObjectID>& ins, const std::vector<AudioObjectID>& outs)
+{
+    std::vector<AudioObjectID> devs(outs);
+    for (auto d : ins) if (std::find(devs.begin(), devs.end(), d) == devs.end()) devs.push_back(d);
+    auto frames = [](AudioObjectID d) { UInt32 f = 0; sbCaGet(d, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeWildcard, f); return (int) f; };
+    for (auto d : devs) if (sbCaIsAggregate(d)) return frames(d);
+    if (devs.size() > 1) {
+        const AudioObjectID agg = sbCaAggregateOf(devs);
+        if (agg != kAudioObjectUnknown) return frames(agg);
+    }
+    int most = 0;
+    for (auto d : devs) {
+        if (sbCaAggregateOf({ d }) != kAudioObjectUnknown) return 0;
+        most = std::max(most, frames(d));
+    }
+    return most;
+}
+
 // "Logic Pro" from /Applications/Logic Pro.app/Contents/MacOS/Logic Pro (else the executable's name)
 std::string sbAppNameForPid(pid_t pid)
 {
@@ -200,9 +220,11 @@ std::string sbCaList(const std::vector<AudioObjectID>& devs)
 }
 }
 
-int sbProcessInterfaceLatency(double hostRate, int hostBlock, float & inMs, float & outMs, std::string & deviceName, std::string & trace)
+int sbProcessInterfaceLatency(double hostRate, int hostBlock, int hostMaxBlock, float & inMs, float & outMs, std::string & deviceName, std::string & trace,
+                              int & ioFrames, bool & ioKnown)
 {
-    char t[160];
+    char t[320];
+    ioFrames = hostBlock; ioKnown = false;
     // The process that runs the host's audio: this one, or (plugin loaded out of process, e.g. AUHostingService
     // for Logic) the process responsible for this one.
     std::vector<pid_t> pids { getpid() };
@@ -237,15 +259,23 @@ int sbProcessInterfaceLatency(double hostRate, int hostBlock, float & inMs, floa
             snprintf(t, sizeof(t), "object %u running in=%u out=%u, ", (unsigned) proc, (unsigned) rin, (unsigned) rout); trace += t;
             trace += "input " + sbCaList(ins) + " output " + sbCaList(outs);
             // The IO buffer is the host's real callback size, in or out of process: the buffer property of a listed
-            // (sub-)device is not the host's I/O buffer.
-            const int ioFrames = hostBlock;
+            // sub-device is not the host's I/O buffer. A host may split its buffer into smaller calls: inside the
+            // host, the buffer it set on its device counts when that is larger (and within the host's own maximum).
+            int frames = hostBlock, own = 0; bool known = false;
+            if (pid == getpid()) {
+                own = sbCaOwnBufferFrames(ins, outs);
+                if (own >= hostBlock && (hostMaxBlock <= 0 || own <= hostMaxBlock)) { frames = own; known = true; }
+                else if (own > 0 && own < hostBlock) known = true;
+            }
             float o = 0.0f, i = 0.0f; std::string on, in;
-            const bool haveOut = sbCaPick(outs.empty() ? ins : outs, false, hostRate, ioFrames, o, on);
-            const bool haveIn = sbCaPick(ins.empty() ? outs : ins, true, hostRate, ioFrames, i, in);
+            const bool haveOut = sbCaPick(outs.empty() ? ins : outs, false, hostRate, frames, o, on);
+            const bool haveIn = sbCaPick(ins.empty() ? outs : ins, true, hostRate, frames, i, in);
             if (!haveOut && !haveIn) continue;
             inMs = haveIn ? i : 0.0f; outMs = haveOut ? o : 0.0f;
+            ioFrames = frames; ioKnown = known;
             deviceName = (haveIn && haveOut && in != on) ? in + " / " + on : (haveOut ? on : in);
-            snprintf(t, sizeof(t), " -> %s: in %.2f ms out %.2f ms (IO buffer = host block %d)", deviceName.c_str(), (double) inMs, (double) outMs, hostBlock); trace += t;
+            snprintf(t, sizeof(t), " -> %s: in %.2f ms out %.2f ms (IO buffer %d: host block %d, max %d, device setting %d)",
+                     deviceName.c_str(), (double) inMs, (double) outMs, frames, hostBlock, hostMaxBlock, own); trace += t;
             return 1;
         }
     } else {
@@ -272,6 +302,7 @@ int sbProcessInterfaceLatency(double hostRate, int hostBlock, float & inMs, floa
         if (sbCaScopeMs(match, false, hostRate, hostBlock, o)) {
             if (!sbCaScopeMs(match, true, hostRate, hostBlock, i)) i = 0.0f;
             inMs = i; outMs = o; deviceName = sbCaName(match);
+            ioKnown = true;   // a running device with exactly this buffer
             return 2;
         }
     }

@@ -365,6 +365,11 @@ public:
     // connect() because it is still (dis)connecting, e.g. the auto-reconnect loop is mid-flight after a refused join.
     // Auto paths keep their own chains.
     bool connectToServerUser(const String & host, int port, const String & username, const String & passwd);
+
+    // A stage's channel limit per player (the hub says it before and after the join). Control path only.
+    int sbSendChannelsWanted(int sendMode = -1);               // channels this player sends to a stage as set up now (or with that Send Channels choice)
+    static String sbChannelLimitText(int limit, int sending);  // the refusal, in the hub's own words
+    String sbChannelLimitRefusal(int sending);                 // on a stage: why that many channels are refused; empty = fine
     int mUserConnectRetriesLeft = 0;
     // The user always wins: a user connect ends any automatic rejoin (the attempt under way and its retries).
     // Returns true when an automatic attempt was under way.
@@ -889,6 +894,9 @@ public:
     bool getSlidersSnapToMousePosition() const { return mSliderSnapToMouse; }
     void setSlidersSnapToMousePosition(bool flag) {  mSliderSnapToMouse = flag; }
     int getHostCallbackBlock() const;   // The host's real callback size: stable (30 equal callbacks), else the last one
+    // The host's I/O buffer as the interface figure counts it. atLeast: only the size of the host's calls is known and
+    // the host allows larger ones, so its buffer may be larger.
+    int getHostInterfaceBuffer(bool & atLeast) const;
     // The hub is at this site but its local address did not answer (on a Mac: the app or the DAW lacks Local Network access)
     bool takeLanBlockedHint() { return mLanHintPending.exchange(false); }
     bool getWarnWifiAtStart() const { return mWarnWifiAtStart; }   // the app checks its setup once at launch (Wi-Fi, buffer, rate)
@@ -1400,6 +1408,7 @@ private:
     // server losses are handled by mReconnectTimer.
     std::atomic<bool> mInitialAutoReconnectDone { false };
     std::atomic<bool> mRemovedByHost { false };   // Set by the hub's notice, cleared by the next connect the user asks for
+    std::atomic<int> mStageMaxChannels { 0 };     // Channel limit of the stage being joined or played on; 0 = none or not known
     Atomic<float>   mDefUserLevel    { 1.0f };
     Atomic<bool>   mSyncMetToHost  { false };
     Atomic<bool>   mSyncMetStartToPlayback  { false };
@@ -1613,7 +1622,7 @@ private:
     void sbLanRoutesLoad();
     void sbLanRoutesSave();
     bool sbLanRouteFor(const String & host, int port, String & lanHost, int & lanPort);
-    bool sbAskHubForLanAddress(const String & host, int port, String & lanHost, int & lanPort, bool & answered);
+    bool sbAskHubForLanAddress(const String & host, int port, String & lanHost, int & lanPort, bool & answered, int & maxChannels);
     String mStageNameAsked, mStageNameWas;
     std::atomic<int> mStageRenameState { StageRenameNone };
     std::map<String, String> mStageShownNames;   // other players' changed names by join name; same lock
@@ -1779,7 +1788,9 @@ private:
     int mHostIfaceMethod = 0;   // 0 none, 1 the devices of this process, 2 the one matching running device, 3 host buffer only
     String mHostIfaceDevice;
     double mHostIfaceRate = 0.0;
-    int mHostIfaceBlock = 0;
+    int mHostIfaceBlock = 0, mHostIfaceMaxBlock = 0;
+    int mHostIfaceFrames = 0;        // the I/O buffer the figure counts
+    bool mHostIfaceAtLeast = false;  // that buffer is a lower bound (call sizes only)
     uint32 mHostIfaceStampMs = 0;
 
     // SB_DUMP_NETBUF telemetry: conf-gated (sb_taps.conf) low-rate logger. Every 2 s appends each remote peer's

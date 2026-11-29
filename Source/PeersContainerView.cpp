@@ -2355,11 +2355,13 @@ bool PeersContainerView::ownInterfaceDetail(float totalMs, String & sub, String 
         return conv > 0.05f ? "converters " + String(conv, 1) + " ms" : String("converters not reported by the driver");
     };
     if (!JUCEApplicationBase::isStandaloneApp()) {
-        const int bs = processor.getHostCallbackBlock();
+        bool atLeast = false;
+        const int bs = processor.getHostInterfaceBuffer(atLeast);
         if (bs <= 0) return false;
         float in = 0.0f, out = 0.0f; bool exact = false;
         const bool have = processor.getHostInterfaceMs(in, out, exact);
-        sub = "DAW buffer " + String(bs) + " samples";
+        // Only the size of the DAW's audio calls is known: its buffer can be larger
+        sub = String("DAW buffer ") + (atLeast ? "at least " : "") + String(bs) + " samples";
         if (have) sub << mid << converters(bs, processor.getSampleRate(), exact);
         if (bs > 64) hint = "Set 32 or 64 in your DAW for less delay.";
         return true;

@@ -375,6 +375,8 @@ public:
     void paint(juce::Graphics& g) override;
     // The address found at startup, shown in the empty Public address field. Never saved.
     void setDetectedAddress(const juce::String& address);
+    // The Genre choice's list (comma-separated), from the stage directory once it is known.
+    void setGenreChoices(const juce::String& commaList);
 
 private:
     struct Row;
@@ -407,6 +409,7 @@ private:
     juce::TextButton mResetButton{"Reset to Defaults"};
     juce::TextButton mRevertButton{"Revert"};
     juce::String mDetectedAddress;
+    juce::String mGenreChoices;
     bool mDetectedShown = false;
     juce::TextButton mSaveButton{"Save"};
     juce::TextButton mSaveRestartButton{"Save & Restart hub"};

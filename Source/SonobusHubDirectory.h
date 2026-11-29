@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Jason Buecker (Random Planet)
 // SonoBus RP Hub: listing this stage at the stage directory (stages.randomplanet.com).
 // A background thread checks in at the interval the directory asks for, at once after a settings change, and
-// removes the listing when the operator turns listing off or the hub quits. Control path only.
+// removes the listing when the operator turns listing off or the hub quits. It also reads the directory's genre
+// list for the hub's Genre choice, listed or not. Control path only.
 #pragma once
 #include "JuceHeader.h"
 #include <atomic>
@@ -20,6 +21,7 @@ public:
 private:
     bool post(const std::string& path, const std::string& json, int& status, std::string& reply);
     void leave(bool force = false);
+    bool fetchGenres();   // the directory's genre list for the hub's Genre choice; false = not reached
     std::string checkinJson();
 
     SonobusHubServer& mHub;

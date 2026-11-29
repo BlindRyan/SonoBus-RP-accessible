@@ -14,6 +14,8 @@
 
 class StagesView;
 class SbConnectBar;
+class SbFocusRing;
+class SbFocusMouseClear;
 
 
 class ConnectView :
@@ -53,6 +55,9 @@ public:
     juce::Rectangle<int> getMinimumContentBounds() const;
 
     void grabInitialFocus();
+    bool connectKeyPressed(const juce::KeyPress & key);   // tab-switch keys; true = handled
+    bool keyPressed(const juce::KeyPress & key) override;
+    void focusFirstInTab();
     void escapePressed();
 
     void updateState();
@@ -101,6 +106,7 @@ public:
 
     void updatePublicGroups();
     void runUiShots(const File & dir);   // test aid: saves pictures of every tab at several window sizes
+    void runFocusWalk(const File & out);   // test aid: writes the Tab order of every tab
     void resetPrivateGroupLabels();
     void groupJoinFailed();
 
@@ -202,6 +208,8 @@ protected:
     bool mTabsReady = false;
     bool mBrowseOnly = false;
     std::unique_ptr<StagesView> mStagesView;
+    std::unique_ptr<SbFocusRing> mFocusRing;
+    std::unique_ptr<SbFocusMouseClear> mFocusMouseClear;
     std::unique_ptr<TabbedComponent> mConnectTab;
     std::unique_ptr<Component> mDirectConnectContainer;
     std::unique_ptr<Viewport> mServerConnectViewport;

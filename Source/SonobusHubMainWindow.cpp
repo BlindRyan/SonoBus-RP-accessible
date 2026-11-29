@@ -238,8 +238,21 @@ void StatusHeader::paint(juce::Graphics& g) {
     if (!mSnap.portCheckText.empty()) {
         juce::String t(mSnap.portCheckText);
         if (mSnap.portCheckVerifiedAtMs > 0) t = t.replaceFirstOccurrenceOf(")", " at " + hubClockShort(mSnap.portCheckVerifiedAtMs) + ")");
-        g.setColour(mSnap.portCheckState == 1 ? pal::green : mSnap.portCheckState == 2 ? pal::red : pal::textDim);
-        line(t, bounds.removeFromTop(20));
+        const int pcs = mSnap.portCheckState;
+        const juce::Colour pcc = pcs == 1 ? pal::green : pcs == 2 ? pal::red : pcs == 4 ? pal::yellow : pal::textDim;
+        auto pr = bounds.removeFromTop(20);
+        const int cut = pcs == 4 ? t.indexOf("BLOCKED") : -1;
+        if (cut < 0) { g.setColour(pcc); line(t, pr); }
+        else {   // only the audio port is closed: amber, the word itself in red
+            const juce::Font f = g.getCurrentFont();
+            if (f.getStringWidthFloat(t) > (float) pr.getWidth()) mCutLines.add(t);
+            const juce::String parts[] = { t.substring(0, cut), "BLOCKED", t.substring(cut + 7) };
+            for (int i = 0; i < 3 && pr.getWidth() > 0; ++i) {
+                g.setColour(i == 1 ? pal::red : pcc);
+                g.drawText(parts[i], pr, juce::Justification::centredLeft);
+                pr.removeFromLeft(juce::jmin(pr.getWidth(), (int) std::ceil(f.getStringWidthFloat(parts[i]))));
+            }
+        }
     }
     {   // Stage directory listing
         const int st = mSnap.stageListingState;
@@ -877,20 +890,24 @@ void PreviousTable::mouseDown(const juce::MouseEvent& e) {
     if (onRemove) { const std::string user = p.user; onRemove(user); }   // the rows refresh under the dialog
 }
 void PreviousTable::paint(juce::Graphics& g) {
-    constexpr int kNumCols = 8;
-    int colW[kNumCols] = { 220, 150, 170, 60, 50, 0, kButtonW + 10, 30 };   // the Player column takes what is left
-    static const char* colName[kNumCols] = { "Player", "Location", "Last seen", "Joins", "Net", "Status", "", "" };
+    constexpr int kNumCols = 9;
+    int colW[kNumCols] = { 220, 150, 170, 60, 50, 0, 0, kButtonW + 10, 30 };   // the Player column takes what is left
+    static const char* colName[kNumCols] = { "Player", "Location", "Last seen", "Joins", "Net", "App", "Status", "", "" };
+    auto appText = [](const SonobusHubServer::RecentPlayer& p, bool full) {
+        return juce::String::fromUTF8(SonobusHubServer::playerAppText(p.appVersion, p.appSystem, p.appDaw, full).c_str()); };
     const int paddingX = 10;
     auto area = getLocalBounds();
     if (mScroll.isVisible()) { auto track = area.removeFromRight(kScrollW).withTrimmedTop(kHeaderH); g.setColour(pal::panelLight.brighter(0.25f)); g.fillRect(track); }
     const int64_t nowMs = juce::Time::currentTimeMillis();
-    {   // Status is as wide as the longest removal text shown (no column while nobody is removed); Location grows to
-        // the longest place (the Player column keeps at least 160), Player takes the rest
+    {   // Status is as wide as the longest removal text shown (no column while nobody is removed), App as the longest
+        // app (no column while no player reported one, at most 260); Location grows to the longest place (the Player
+        // column keeps at least 160), Player takes the rest
         const juce::Font cf(14.0f);
         int locNeed = 0;
         for (const auto& r : mRows) {
             locNeed = std::max(locNeed, SbTextFit::textWidth(cf, juce::String::fromUTF8(r.player.location.c_str())) + 6 + 12);
-            if (r.removed) colW[5] = std::max(colW[5], SbTextFit::textWidth(cf, hubRemovalText(r.removal, nowMs)) + 6 + 14);
+            if (r.removed) colW[6] = std::max(colW[6], SbTextFit::textWidth(cf, hubRemovalText(r.removal, nowMs)) + 6 + 14);
+            if (!r.player.appVersion.empty()) colW[5] = std::max(colW[5], std::min(260, SbTextFit::textWidth(cf, appText(r.player, false)) + 6 + 14));
         }
         const int avail = area.getWidth() - 2 * paddingX;
         int others = 0; for (int i = 2; i < kNumCols; ++i) others += colW[i];
@@ -898,8 +915,8 @@ void PreviousTable::paint(juce::Graphics& g) {
         colW[0] = std::max(110, avail - others - colW[1]);
     }
     mCut.clear();
-    mButtonX = paddingX + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5];
-    mForgetX = mButtonX + colW[6];
+    mButtonX = paddingX + colW[0] + colW[1] + colW[2] + colW[3] + colW[4] + colW[5] + colW[6];
+    mForgetX = mButtonX + colW[7];
     auto header = area.removeFromTop(kHeaderH);
     g.setColour(pal::panelLight); g.fillRect(header);
     g.setColour(pal::textDim); g.setFont(juce::Font(13.0f, juce::Font::bold));
@@ -923,6 +940,11 @@ void PreviousTable::paint(juce::Graphics& g) {
         cell(connected ? juce::String("connected") : (p.lastLeftMs > 0 ? juce::Time(p.lastLeftMs).toString(true, true, false, false) : juce::String("-")), connected ? pal::green : (p.lastLeftMs > 0 ? pal::text : pal::textDim));
         cell(seen ? juce::String(p.joins) : juce::String("-"), seen ? pal::text : pal::textDim);
         cell(seen ? (p.lan ? "LAN" : "WAN") : "-", pal::textDim);
+        if (colW[c] > 0) {   // the hover shows the build and the whole text
+            const juce::String shortApp = appText(p, false), fullApp = appText(p, true);
+            if (fullApp != shortApp) mCut.push_back({ { x, y, colW[c] - 6, kRowH }, fullApp });   // first match wins
+            cell(shortApp, pal::text);
+        } else { x += colW[c]; ++c; }
         if (row.removed) {   // how long; the hover adds the address
             const juce::String t = hubRemovalText(row.removal, nowMs);
             g.setColour(pal::yellow); g.drawText(t, x, y, colW[c] - 6, kRowH, juce::Justification::centredLeft);
@@ -1763,8 +1785,8 @@ void OtherStagesPage::refresh() {
         r->traffic.setText(st.running && st.players >= 0 ? juce::String(st.players) + (st.players == 1 ? " player" : " players") + juce::String::fromUTF8("  \xc2\xb7  in ")
                                + hubRateText((float) st.inBytesPerSec) + juce::String::fromUTF8("  \xc2\xb7  out ") + hubRateText((float) st.outBytesPerSec) : juce::String(), juce::dontSendNotification);
         const bool up = st.running && !st.stopping;
-        r->state.setText(st.stopping ? "stopping..." : !st.running ? "stopped" : st.portState == 1 ? "running, ports open" : st.portState == 2 ? "running, ports closed" : "running", juce::dontSendNotification);
-        r->state.setColour(juce::Label::textColourId, st.stopping ? pal::yellow : !st.running ? pal::textDim : st.portState == 2 ? pal::red : pal::green);
+        r->state.setText(st.stopping ? "stopping..." : !st.running ? "stopped" : st.portState == 1 ? "running, ports open" : st.portState == 2 ? "running, ports closed" : st.portState == 4 ? "running, audio port blocked" : "running", juce::dontSendNotification);
+        r->state.setColour(juce::Label::textColourId, st.stopping ? pal::yellow : !st.running ? pal::textDim : st.portState == 2 ? pal::red : st.portState == 4 ? pal::yellow : pal::green);
         r->state.setTooltip(up ? juce::String::fromUTF8(st.portText.c_str()) : juce::String());
         r->state.setInterceptsMouseClicks(true, false);
         r->check.setVisible(control && up);
@@ -2060,6 +2082,16 @@ struct SettingsPanel::Row : public juce::Component {
         return {};
     }
 
+    // A new list for a choice. The current value stays, also when the list does not have it.
+    void setChoices(const juce::StringArray& list) {
+        if (kind != Choice || !combo || list == choices) return;
+        const juce::String cur = value();
+        choices = list;
+        combo->clear(juce::dontSendNotification);
+        for (int i = 0; i < choices.size(); ++i) combo->addItem(choices[i], i + 1);
+        if (cur.isNotEmpty()) setValue(cur);
+    }
+
     // Canonical text → control, without notifications.
     void setValue(const juce::String& v) {
         switch (kind) {
@@ -2299,6 +2331,16 @@ void SettingsPanel::setDetectedAddress(const juce::String& address) {
         r->resized();   // tooltip follows whether the text fits
         r->editor->repaint();
     }
+}
+
+// The genre list as the stage directory has it (the built-in one until it is known).
+void SettingsPanel::setGenreChoices(const juce::String& commaList) {
+    if (commaList == mGenreChoices) return;
+    mGenreChoices = commaList;
+    juce::StringArray list;
+    list.addTokens(commaList, ",", "");
+    list.removeEmptyStrings();
+    for (auto& r : mRows) if (r->key == "stage_genre") r->setChoices(list);   // a stored genre the list does not have is kept
 }
 
 void SettingsPanel::resetToDefaults() {
@@ -2940,6 +2982,7 @@ void HubContent::timerCallback() {
     mStatusPage.header.setOutRate(haveRate ? mOutBytesPerSec : -1.0f);   // before setSnapshot, which repaints
     mStatusPage.header.setSnapshot(snap);
     mSettings.setDetectedAddress(juce::String::fromUTF8(snap.advertisedPublicHost.c_str()));
+    mSettings.setGenreChoices(juce::String::fromUTF8(hub_settings::stageGenreChoices().c_str()));
     if (mLogFile != juce::File() && ++mLogCheckTicks >= 600) {
         mLogCheckTicks = 0;
         if (mLogFile.getSize() >= 50 * 1024 * 1024) hub_settings::redirectLogFile(mLogFile.getFullPathName().toStdString());
@@ -3072,10 +3115,10 @@ void HubContent::refreshSessionDetail() {
     mStatusPage.sessionPwEditor.setTextToShowWhenEmpty(!sel ? "select a stage" : "(no password)", pal::textDim);
 }
 
-// ─── Background stages (Mac) ──────────────────────────────────────────────────
-// A stage with its own settings folder (an "other stage") runs in the background on a Mac: no Dock icon, no window
-// at start. The main hub's "Open" writes SHOW into the stage's folder; the window then shows until it is
-// closed, and the stage keeps running. The main hub (default folder) keeps its Dock icon and window.
+// ─── Background stages (Mac and Windows) ──────────────────────────────────────
+// A stage with its own settings folder (an "other stage") runs in the background: no window at start (on a Mac no
+// Dock icon either). The main hub's "Open" writes SHOW into the stage's folder; the window then shows until it is
+// closed, and the stage keeps running. The main hub (default folder) keeps its window.
 #if JUCE_MAC
 extern "C" void* objc_getClass(const char*);
 extern "C" void* sel_registerName(const char*);
@@ -3224,13 +3267,14 @@ void HubJuceApp::initialise(const juce::String&) {
     juce::Font::setDefaultMinimumHorizontalScaleFactor(1.0f);
     const bool firstLaunch = !mMeta.loadedFromFile && mMeta.loadError.empty()
                              && mMeta.file != juce::File() && mMeta.cliKeys.count("group") == 0;
-#if JUCE_MAC
     g_backgroundStage = hub_settings::isStage() && !firstLaunch;
+#if JUCE_MAC
     if (g_backgroundStage) { setActivationPolicyRaw(1, false); std::cout << "[HUB] own settings folder: runs in the background (no Dock icon, no window; the main hub's Other stages tab opens it)\n"; }
     else forceRegularActivationPolicy();
 #endif
 #if JUCE_WINDOWS
     windowsGuiSetup();
+    if (g_backgroundStage) std::cout << "[HUB] own settings folder: runs in the background (no window; the main hub's Other stages tab opens it)\n";
 #endif
     // SHOW: a stage's window for the main hub's Open, the main hub's window for a stage's Main hub button
     mQuitWatch = std::make_unique<QuitFileWatch>([this]() { quit(); }, [this](const juce::String& tab) {
@@ -3457,7 +3501,7 @@ juce::String noticesPath() {
 #if JUCE_MAC
     return "Contents/Resources/LICENSES-HUB.txt";
 #else
-    return "LICENSES-HUB.txt next to sonobus-hub.exe";
+    return "LICENSES-HUB.txt next to sonobus-rp-hub.exe";
 #endif
 }
 

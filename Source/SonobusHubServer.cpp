@@ -24,6 +24,7 @@
 #include <iomanip>
 #include <sstream>   // Local firewall inspection
 #include "SonobusHubCompat.h"
+#include "SonobusHubRename.h"
 #if !defined(_WIN32)
 #include <fcntl.h>    // Port check
 #include <netdb.h>
@@ -1032,6 +1033,11 @@ static std::string hub_closed_required_ports(bool tcpOk, bool udpOk, int serverP
     return std::string(!tcpOk && !udpOk ? "TCP and UDP " : !tcpOk ? "TCP " : "UDP ") + std::to_string(serverPort);
 }
 
+// Follows "UDP <audio port> BLOCKED" when only the audio port is closed from outside.
+static std::string hub_audio_port_blocked_note(int serverPort) {
+    return ": most players still connect, but players behind strict routers may not hear or be heard. Forward it like " + std::to_string(serverPort) + ".";
+}
+
 // Local wall-clock time for log lines.
 static std::string hub_clock_stamp() {
     const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -1108,8 +1114,8 @@ bool SonobusHubServer::portCheckViaHelper(std::string& text, int& state, bool& a
     mPortOptScratch = udpAudio ? std::string() : "UDP " + std::to_string(mLocalPort);
     const std::string lan = mAdvertisedLanHost.empty() ? std::string("this Mac") : mAdvertisedLanHost;
     if (!required) text += "   - open TCP+UDP " + std::to_string(mLocalServerPort) + " in your router, forwarded to " + lan + ", or in your cloud firewall";
-    else if (!udpAudio) text += "   (UDP " + std::to_string(mLocalPort) + " optional: open it the same way for players behind strict routers)";
-    state = required ? 1 : 2;
+    else if (!udpAudio) text += hub_audio_port_blocked_note(mLocalServerPort);
+    state = !required ? 2 : udpAudio ? 1 : 4;
     return required;   // stop once the required ports pass (re-check every 5 min only while they fail)
 }
 
@@ -1130,7 +1136,7 @@ std::string SonobusHubServer::localPortCheckText() const {
     else if (fw.find("enabled") != std::string::npos) t += "macOS firewall ON (allow the hub when macOS asks)";
     else t += "not inspected";
 #elif defined(_WIN32)
-    t += "not inspected (allow sonobus-hub in the Windows firewall when it asks)";
+    t += sb_hub_gui::hub_rename::firewallText();
 #else
     const std::string ufw = hub_run_cmd("ufw status 2>/dev/null");
     auto ufwAllows = [&](int port, const char* proto) {
@@ -1204,17 +1210,17 @@ bool SonobusHubServer::portCheckViaPlayer(const std::string& user, const std::st
     // time (browser / Mac GUI) — the cloud hub's clock is UTC.
     { std::lock_guard<std::mutex> lk(mPortCheckMutex);
       mPortCheckVerifiedAtMs = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+    const bool required = tcpOk == 1 && udpServer;
     text = "Port check: TCP " + std::to_string(mLocalServerPort) + " " + mark(tcpOk == 1)
          + "   UDP " + std::to_string(mLocalServerPort) + " " + mark(udpServer)
          + "   UDP " + std::to_string(mLocalPort) + " " + mark(udpAudio)
+         + (required && !udpAudio ? hub_audio_port_blocked_note(mLocalServerPort) : std::string())
          + "   (verified from " + user + ")";
-    const bool required = tcpOk == 1 && udpServer;
     mPortFailScratch = hub_closed_required_ports(tcpOk == 1, udpServer, mLocalServerPort);
     mPortOptScratch = udpAudio ? std::string() : "UDP " + std::to_string(mLocalPort);
     const std::string lan = mAdvertisedLanHost.empty() ? std::string("this machine") : mAdvertisedLanHost;
     if (!required) text += "   - open TCP+UDP " + std::to_string(mLocalServerPort) + " in your router, forwarded to " + lan + ", or in your cloud firewall";
-    else if (!udpAudio) text += "   (UDP " + std::to_string(mLocalPort) + " optional: open it the same way for players behind strict routers)";
-    state = required ? 1 : 2;
+    state = !required ? 2 : udpAudio ? 1 : 4;
     return required;
 }
 
@@ -1270,9 +1276,10 @@ void SonobusHubServer::portCheckThreadMain() {
         { std::lock_guard<std::mutex> lk(mPortCheckMutex); mPortCheckText = text; mPortCheckState = state;
           mPortCheckDone = true; mPortCheckBlocked = !failed.empty(); mPortCheckFailed = failed;
           // For the stage directory. "Closed" only on a verdict from outside.
-          const bool verdict = state == 1 || !failed.empty();
+          const bool verdict = state == 1 || state == 4 || !failed.empty();
           mPortReport.checkedS = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-          mPortReport.state = state == 2 && failed.empty() ? 0 : state;
+          // The directory knows states 0 to 3: an audio port closed alone is "open" there, named in the closed list.
+          mPortReport.state = state == 2 && failed.empty() ? 0 : state == 4 ? 1 : state;
           mPortReport.closed = failed;
           if (verdict && !mPortOptScratch.empty()) mPortReport.closed += (failed.empty() ? "" : ", ") + mPortOptScratch; }
         mPortCheckRuns.fetch_add(1, std::memory_order_relaxed);
@@ -1355,6 +1362,7 @@ void SonobusHubServer::handlePortProbeRequest(const struct sockaddr_storage* src
 extern "C" void aoo_sb_set_fwprobe_req_handler(void (*fn)(const char*, int, const struct sockaddr*, int, int));
 extern "C" void aoo_sb_set_join_gate(int (*fn)(const char*, const char*, int, char*, int));
 extern "C" void aoo_sb_set_stage_max_players(int n);
+extern "C" void aoo_sb_set_stage_max_channels(int n);
 extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp, const char* lanHost, int lanPort);
 extern "C" void aoo_sb_kick_user(const char* name);
 
@@ -1518,6 +1526,9 @@ static void hub_player_to_json(std::ostream& o, const SonobusHubServer::RecentPl
     o << "{\"user\":\"" << hub_json_esc(r.user) << "\",\"ip\":\"" << hub_json_esc(r.ip) << "\",\"lan\":" << (r.lan ? "true" : "false")
       << ",\"first\":" << r.firstSeenMs << ",\"join\":" << r.lastJoinMs << ",\"left\":" << r.lastLeftMs << ",\"joins\":" << r.joins;
     if (!r.id.empty()) o << ",\"id\":\"" << hub_json_esc(r.id) << "\"";
+    if (!r.appVersion.empty()) o << ",\"ver\":\"" << hub_json_esc(r.appVersion) << "\"";
+    if (!r.appSystem.empty()) o << ",\"sys\":\"" << hub_json_esc(r.appSystem) << "\"";
+    if (!r.appDaw.empty()) o << ",\"daw\":\"" << hub_json_esc(r.appDaw) << "\"";
     o << "}";
 }
 // A shown name: no control characters, at most 30 characters, no spaces at the ends.
@@ -1549,7 +1560,26 @@ static SonobusHubServer::RecentPlayer hub_player_from_json(const std::string& ob
     r.firstSeenMs = atoll(hub_json_member(m, "first").c_str()); r.lastJoinMs = atoll(hub_json_member(m, "join").c_str());
     r.lastLeftMs = atoll(hub_json_member(m, "left").c_str()); r.joins = atoi(hub_json_member(m, "joins").c_str());
     r.id = hub_clean_id(hub_json_member(m, "id"));
+    r.appVersion = hub_json_member(m, "ver").substr(0, 60); r.appSystem = hub_json_member(m, "sys").substr(0, 24); r.appDaw = hub_json_member(m, "daw").substr(0, 40);
     return r;
+}
+static bool hub_bare_system(const std::string& os) { return os == "Mac" || os == "Windows" || os == "Linux" || os == "other"; }
+SonobusHubServer::PlayerApp SonobusHubServer::playerApp(const std::string& ver, const std::string& os, const std::string& plug) {
+    PlayerApp a; a.version = ver; a.system = os;
+    if (!plug.empty() && a.version.size() > plug.size() && a.version.compare(a.version.size() - plug.size() - 1, std::string::npos, " " + plug) == 0)
+        a.version.resize(a.version.size() - plug.size() - 1);   // a plugin appends "VST3 in <host>" to its version text
+    const size_t in = plug.find(" in ");
+    if (!plug.empty() && hub_bare_system(os)) a.system = os + " " + plug.substr(0, in);   // older plugins: "Mac" + "AU in Logic Pro"
+    if (in != std::string::npos) a.daw = plug.substr(in + 4);
+    return a;
+}
+std::string SonobusHubServer::playerAppText(const std::string& version, const std::string& system, const std::string& daw, bool full) {
+    std::string v = version;
+    if (!full) { const size_t p = v.find(" ("); if (p != std::string::npos) v.resize(p); if (version.find("-dev") != std::string::npos) v += " dev"; }
+    std::string t;
+    const std::string& vv = v;
+    for (const std::string* s : { &vv, &system, &daw }) if (!s->empty()) { if (!t.empty()) t += " \xc2\xb7 "; t += *s; }
+    return t;
 }
 static constexpr size_t kHubMaxSessions = 50;
 static constexpr size_t kHubMaxSessionPlayers = 200;
@@ -2185,6 +2215,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         g_hubForJoinGate.store(this, std::memory_order_release);
         aoo_sb_set_join_gate(&hub_join_gate);
         aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
+        aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
         mServerThread = std::make_unique<std::thread>([this]() {
             std::cout << "[HUB] Local AOO signaling server running on port " << mLocalServerPort << "\n";
             mAooServer->run();
@@ -2431,6 +2462,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     g_hubForJoinGate.store(this, std::memory_order_release);
     aoo_sb_set_join_gate(&hub_join_gate);
     aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
+    aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
     aoo_sb_set_conn_event_handler(&hub_conn_event_from_server);   // Connection log
 
     sessionBegin(mGroupName, mGroupPassword);   // Recent sessions — the hub now serves this group
@@ -4162,8 +4194,9 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
             if (plug.size() > 40) plug.resize(40);
             auto clean = [](std::string& t, bool keepAmp){ for (auto& c : t) if ((unsigned char) c < 32 || c == '"' || c == '\\' || c == '<' || c == '>' || (c == '&' && !keepAmp)) c = ' '; };
             clean(ver, false); clean(os, false); clean(inst, true); clean(plug, false);   // "Keys & Vocals": the pages escape what they show
-            bool changed = false, instChanged = false, idChanged = false;
+            bool changed = false, instChanged = false, idChanged = false, plugChanged = false;
             { std::lock_guard<std::mutex> vl(who->verLock); changed = (who->clientVersion != ver || who->clientOs != os); who->clientVersion = ver; who->clientOs = os;
+              plugChanged = who->clientPlugin != plug;
               instChanged = who->clientInstrument != inst; who->clientInstrument = inst; who->clientPlugin = plug;
               idChanged = !pid.empty() && who->clientId != pid; if (idChanged) who->clientId = pid; }
             if (!who->colorFinal.exchange(true, std::memory_order_relaxed)) {   // first report of this join: the colour is settled
@@ -4178,8 +4211,11 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
                     if (mSocket >= 0) for (auto& p : present) sendColorNote(*p, *who);
                 }
             }
-            if (idChanged) {   // once per join: the client thread checks it against the removals
-                PlayerIdNote note {}; note.user = who->userName; note.id = pid;
+            const bool firstReport = !who->appNoted.exchange(true, std::memory_order_relaxed);
+            if (firstReport || idChanged || changed || plugChanged) {
+                // Once per join, and when the id or the app changes: the client thread checks a new id against the
+                // removals and keeps the app in the previous players list.
+                PlayerIdNote note {}; note.user = who->userName; note.id = pid; note.checkId = idChanged; note.app = playerApp(ver, os, plug);
                 std::memcpy(&note.addr, srcAddr, sizeof(struct sockaddr_in)); note.addrlen = (socklen_t) sizeof(struct sockaddr_in);
                 { std::lock_guard<std::mutex> il(mIdNoteMutex); mIdNotes.push_back(std::move(note)); }
                 mIdNotesPending.store(true, std::memory_order_release);
@@ -4956,18 +4992,21 @@ int32_t SonobusHubServer::hub_sink_event_handler(void* user, const aoo_event** e
         }
         int32_t newCh = f.header.nchannels;
         if (newCh < 1) newCh = 1;
+        {   // The stage's channel limit: a stream over it is not set up. This thread only flags it; the client thread
+            // tells the player and closes their connection.
+            const int cap = ctx->hub->mStageMaxChannels.load(std::memory_order_relaxed);
+            if (cap > 0 && newCh > cap) {
+                if (peerPtr->overLimitChannels.exchange(newCh, std::memory_order_relaxed) != newCh)
+                    std::cout << "[HUB-FMT] peer='" << peerPtr->userName << "' sends " << newCh
+                              << " channels, stage limit " << cap << ": disconnecting the player\n";
+                ctx->hub->mChannelLimitPending.store(true, std::memory_order_release);
+                continue;
+            }
+        }
         if (newCh > HUB_MAX_CHANNELS_PER_PEER) {
             std::cerr << "[HUB-FMT] peer='" << peerPtr->userName << "' source format declares "
                       << newCh << " channels, capping at " << HUB_MAX_CHANNELS_PER_PEER << "\n";
             newCh = HUB_MAX_CHANNELS_PER_PEER;
-        }
-        {   // The stage's channel limit: only the first channels are received and passed on
-            const int cap = ctx->hub->mStageMaxChannels.load(std::memory_order_relaxed);
-            if (cap > 0 && newCh > cap) {
-                std::cout << "[HUB-FMT] peer='" << peerPtr->userName << "' sends " << newCh
-                          << " channels, stage limit " << cap << ": passing on the first " << cap << "\n";
-                newCh = cap;
-            }
         }
 
         if (newCh == peerPtr->recvChannels) {
@@ -6897,6 +6936,7 @@ void SonobusHubServer::statsWriterThread() {
                     // number of gaps longer than H stays within the mode's allowance, scaled to the window.
                     double target = -1.0;
                     double needMs = -1.0;   // gap the target was sized for (log)
+                    double target6 = -1.0, target12 = -1.0;   // log only: the target if 6 or 12 uncovered gaps a minute were allowed
                     // The window length is time, not sample count: record skips gaps < kCoalesceMs, so on a cable link
                     // the histogram counts bursts, not packets, and a count-derived window would round the 2-gaps/min
                     // allowance to zero. 6 x 10-s slices, full once the player has been in 60 s.
@@ -6919,6 +6959,13 @@ void SonobusHubServer::statsWriterThread() {
                         target = holdQuant(floorIsSetting
                             ? std::min(kHoldCeilMs, std::max({floorMs, mSinkBufferMs, Hms + marginMs}))
                             : std::min(kHoldCeilMs, std::max(floorMs, Hms + marginMs)));
+                        auto targetAllowing = [&](double perMin) {   // same rule, larger allowance; whole-ms grid
+                            const uint32_t a = (mode == 1) ? 0u : (uint32_t) std::floor(perMin * windowMin);
+                            int h = 1;
+                            for (h = 1; h < HubPeer::JitterStats::kGapBuckets - 1; ++h) if (gw.above[h] - std::min(gw.above[h], uncoverable) <= a) break;
+                            return holdQuant(std::min(kHoldCeilMs, std::max(floorMs, (double) h + marginMs)));
+                        };
+                        target6 = targetAllowing(6.0); target12 = targetAllowing(12.0);
                     }
                     // Evidence counter for a target under the setting (12 consecutive samples = 2 min)
                     const uint32_t lostNow = p->blkLostTotal.load(std::memory_order_relaxed);
@@ -7120,7 +7167,8 @@ void SonobusHubServer::statsWriterThread() {
                     if (target > 0.0 && (mLatBroadcastCount % 3 == 0))
                         std::cout << "[HUB-HOLD] peer='" << p->userName << "' hold=" << std::fixed << std::setprecision(1) << p->abufCurrentMs
                                   << " ms target=" << target << " ms (stalls>ceil/60s=" << gw.above[std::min(HubPeer::JitterStats::kGapBuckets - 1, (int) kHoldCeilMs)] << " samples=" << gw.total << " gaps>target/min=" << (double)gw.above[std::min(HubPeer::JitterStats::kGapBuckets - 1, (int)std::ceil(target - marginMs))] / std::max(0.01, windowSec / 60.0)
-                                  << " maxgap=" << gw.maxMs << " ms, lost10s=" << lost << ", need=" << std::setprecision(2) << needMs << std::setprecision(1) << ")\n";
+                                  << " maxgap=" << gw.maxMs << " ms, lost10s=" << lost << ", need=" << std::setprecision(2) << needMs << std::setprecision(1)
+                                  << ", target@6/min=" << target6 << " target@12/min=" << target12 << ")\n";
                 }
             }
         }
@@ -7686,6 +7734,8 @@ void SonobusHubServer::clientRunThread() {
         }
 
         if (mIdNotesPending.exchange(false, std::memory_order_acquire)) handlePlayerIdNotes();
+        if (mChannelLimitPending.exchange(false, std::memory_order_acquire)
+            || mLimitAnnouncePending.load(std::memory_order_acquire)) handleChannelLimit();
         // Previous players file: written here, never on the receive path
         if (mHistoryDirty.exchange(false, std::memory_order_relaxed)) { std::lock_guard<std::mutex> g(mRecentMutex); historySaveLocked(); }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -7985,8 +8035,10 @@ void SonobusHubServer::applyStageSettings(const StageSettings& st) {
         mStage = st;
         if (mStage.list && !wasListed) { mStageListingState = 4; mStageListingText = "Checking with the stage directory..."; }
     }
-    mStageMaxChannels.store(st.maxChannels, std::memory_order_relaxed);
+    if (mStageMaxChannels.exchange(st.maxChannels, std::memory_order_relaxed) != st.maxChannels)
+        mLimitAnnouncePending.store(true, std::memory_order_release);   // players on the stage learn the new limit
     aoo_sb_set_stage_max_players(st.maxPlayers);
+    aoo_sb_set_stage_max_channels(st.maxChannels);
     mStageGen.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -8029,8 +8081,17 @@ void SonobusHubServer::handlePlayerIdNotes() {
     for (const auto& n : notes) {
         {
             std::lock_guard<std::mutex> g(mRecentMutex);
-            for (auto& h : mHistory) if (h.user == n.user) { if (h.id != n.id) { h.id = n.id; mHistoryDirty.store(true, std::memory_order_relaxed); } break; }
+            for (auto& h : mHistory) if (h.user == n.user) {
+                if (!n.id.empty() && h.id != n.id) { h.id = n.id; mHistoryDirty.store(true, std::memory_order_relaxed); }
+                if (!n.app.version.empty() && (h.appVersion != n.app.version || h.appSystem != n.app.system || h.appDaw != n.app.daw)) {
+                    h.appVersion = n.app.version; h.appSystem = n.app.system; h.appDaw = n.app.daw;
+                    mHistoryDirty.store(true, std::memory_order_relaxed);
+                }
+                break;
+            }
         }
+        if (mSocket >= 0 && n.addrlen > 0) sendStageLimit((const struct sockaddr*)&n.addr, n.addrlen);   // with the join's first report
+        if (!n.checkId) continue;
         const int64_t now = hub_now_ms();
         std::string why, oldName, ip;
         bool savePermanent = false;
@@ -8060,6 +8121,63 @@ void SonobusHubServer::handlePlayerIdNotes() {
             } catch (const osc::Exception&) {}
         }
         aoo_sb_kick_user(n.user.c_str());
+    }
+}
+
+// Unseen: "/sb/hxlimit i:maxChannels" (0 = no limit). A current player refuses to send more; older ones ignore it.
+void SonobusHubServer::sendStageLimit(const struct sockaddr* to, socklen_t tolen) {
+    char buf[64];
+    try {
+        osc::OutboundPacketStream m(buf, sizeof(buf));
+        m << osc::BeginMessage(SB_HXMSG_DOMAIN "/hxlimit") << (int32_t) mStageMaxChannels.load(std::memory_order_relaxed) << osc::EndMessage;
+        ::sendto(mSocket, m.Data(), m.Size(), 0, to, tolen);
+    } catch (const osc::Exception&) {}
+}
+
+// The same words the player uses when it refuses by itself.
+static std::string hub_channel_limit_text(int limit, int sending) {
+    return "This stage allows up to " + std::to_string(limit) + (limit == 1 ? " channel" : " channels") + " per player. You're sending "
+         + std::to_string(sending) + ". Reduce your input channels and join again.";
+}
+
+// Client thread. Players whose stream is over the stage's channel limit are told why and disconnected; they are not
+// kept out and can rejoin at once. A changed limit goes to every player.
+void SonobusHubServer::handleChannelLimit() {
+    struct Player { std::string user, ip; int channels = 0; struct sockaddr_storage addr {}; socklen_t addrlen = 0; };
+    std::vector<Player> over, all;
+    const bool announce = mLimitAnnouncePending.exchange(false, std::memory_order_acquire);
+    {
+        std::shared_lock<std::shared_mutex> lk(mPeerMutex);
+        for (auto& p : mPeers) {
+            if (!p || !p->active || p->addrlen <= 0) continue;
+            Player e;
+            e.user = p->userName; e.addr = p->addr; e.addrlen = (socklen_t) p->addrlen;
+            e.channels = p->overLimitChannels.exchange(0, std::memory_order_relaxed);
+            if (announce) all.push_back(e);
+            if (e.channels <= 0) continue;
+            char ipBuf[INET6_ADDRSTRLEN] = {0};
+            if (p->addr.ss_family == AF_INET) inet_ntop(AF_INET, &((const struct sockaddr_in*)&p->addr)->sin_addr, ipBuf, sizeof(ipBuf));
+            else if (p->addr.ss_family == AF_INET6) inet_ntop(AF_INET6, &((const struct sockaddr_in6*)&p->addr)->sin6_addr, ipBuf, sizeof(ipBuf));
+            e.ip = hub_plain_ip(ipBuf);
+            over.push_back(std::move(e));
+        }
+    }
+    if (mSocket >= 0) for (const auto& p : all) sendStageLimit((const struct sockaddr*)&p.addr, p.addrlen);
+    const int cap = mStageMaxChannels.load(std::memory_order_relaxed);
+    for (const auto& p : over) {
+        // The stream was not set up, so the player rejoins also when the limit was lifted in the meantime.
+        const std::string why = cap > 0 && p.channels > cap ? hub_channel_limit_text(cap, p.channels)
+                                                            : std::string("This stage's channel limit changed while you joined. Join again.");
+        connLog("channel-limit", p.ip, p.user, mGroupName, "sends " + std::to_string(p.channels) + " channels, stage limit " + std::to_string(cap) + ": disconnected");
+        if (mSocket >= 0) {
+            char rbuf[384];
+            try {   // twice: one lost datagram must not hide the reason
+                osc::OutboundPacketStream m(rbuf, sizeof(rbuf));
+                m << osc::BeginMessage(SB_HXMSG_DOMAIN "/hxremoved") << why.c_str() << osc::EndMessage;
+                for (int k = 0; k < 2; ++k) ::sendto(mSocket, m.Data(), m.Size(), 0, (const struct sockaddr*)&p.addr, p.addrlen);
+            } catch (const osc::Exception&) {}
+        }
+        aoo_sb_kick_user(p.user.c_str());
     }
 }
 

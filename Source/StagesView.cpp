@@ -409,10 +409,7 @@ public:
         };
 
         auto nameArea = cell(colStage);
-        if (stage.locked) {
-            drawLock(g, nameArea.removeFromLeft(14), full ? kDim.withMultipliedAlpha(0.6f) : kWarn.withMultipliedAlpha(0.85f));
-            nameArea.removeFromLeft(5);
-        }
+        const int lockW = stage.locked ? 19 : 0;   // the padlock follows the name: 5 px gap + 14 px
         if (stage.test) {
             const auto tag = nameArea.removeFromRight(36).withSizeKeepingCentre(32, 15);
             g.setColour(kWarn.withAlpha(0.85f));
@@ -423,11 +420,17 @@ public:
         if (here) {
             const juce::String t = TRANS("you are here");
             const int tw = tagWidth(t, sc);
-            if (nameArea.getWidth() >= tw + 60) {
-                const int nameW = juce::jmin(bold.getStringWidth(stage.name) + 2, nameArea.getWidth() - tw - 8);
-                drawTag(g, juce::Rectangle<int>(nameArea.getX() + nameW + 8, 0, tw, height).withSizeKeepingCentre(tw, 17), t, sc);
-                nameArea.setWidth(nameW);
+            if (nameArea.getWidth() - lockW >= tw + 60) {
+                const int nameW = juce::jmin(bold.getStringWidth(stage.name) + 2, nameArea.getWidth() - lockW - tw - 8);
+                drawTag(g, juce::Rectangle<int>(nameArea.getX() + nameW + lockW + 8, 0, tw, height).withSizeKeepingCentre(tw, 17), t, sc);
+                nameArea.setWidth(nameW + lockW);
             }
+        }
+        if (stage.locked) {   // a cut name keeps room for the padlock
+            const int nameW = juce::jlimit(0, juce::jmax(0, nameArea.getWidth() - lockW), bold.getStringWidth(stage.name) + 1);
+            drawLock(g, juce::Rectangle<int>(nameArea.getX() + nameW + 5, nameArea.getY(), 14, nameArea.getHeight()),
+                     full ? kDim.withMultipliedAlpha(0.6f) : kWarn.withMultipliedAlpha(0.85f));
+            nameArea.setWidth(nameW);
         }
         g.setColour(full ? kText.withMultipliedAlpha(0.55f) : juce::Colours::white);
         g.setFont(bold);
@@ -795,6 +798,18 @@ StagesView::StagesView()
     mTree.setRootItem(mRoot.get());
     mTree.setRootItemVisible(false);
     addAndMakeVisible(mTree);
+    mTree.setWantsKeyboardFocus(false);                  // the lists are no Tab stops: no ring around a whole list
+    mTree.getViewport()->setWantsKeyboardFocus(false);
+
+    // Tab order: search and filters, then the name / instrument / Connect row.
+    {
+        int order = 1;
+        for (juce::Component * c : { (juce::Component *) &mSearch, (juce::Component *) &mGenre, (juce::Component *) &mCountry,
+                                     (juce::Component *) &mKind, (juce::Component *) &mOpenOnly, (juce::Component *) &mHideFull,
+                                     (juce::Component *) &mRefresh })
+            c->setExplicitFocusOrder(order++);
+        mBar.setExplicitFocusOrder(order);
+    }
 
     addMouseListener(this, true);   // any use of the list counts as a touch
 
@@ -1279,6 +1294,10 @@ void StagesView::requestJoin(const Stage& s)
     if (s.test)    { flash(TRANS("That is a made-up test stage. It cannot be joined.")); return; }
     if (isFull(s)) { flash(TRANS("That stage is full.")); return; }
     if (mBar.getPlayerName().isEmpty()) { mBar.setNameMissing(true); flash(TRANS("Enter your name first.")); return; }
+    if (s.maxChannels > 0 && channelLimitRefusal) {   // before the stage this player is on is left
+        const juce::String why = channelLimitRefusal(s.maxChannels);
+        if (why.isNotEmpty()) { showNotice(why); return; }
+    }
 
     JoinRequest req;
     req.host = s.host;

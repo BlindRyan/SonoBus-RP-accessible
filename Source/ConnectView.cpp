@@ -55,6 +55,60 @@ public:
 };
 }
 
+// A ring around the focused control while the keyboard is in use (hidden again on a mouse click).
+class SbFocusRing : public Component, private FocusChangeListener, private Timer
+{
+public:
+    SbFocusRing()
+    {
+        setInterceptsMouseClicks(false, false);
+        setAlwaysOnTop(true);
+        Desktop::getInstance().addFocusChangeListener(this);
+    }
+    ~SbFocusRing() override { Desktop::getInstance().removeFocusChangeListener(this); }
+
+    void setActive(bool on) { if (mActive == on) return; mActive = on; refresh(); }
+
+    void paint(Graphics & g) override
+    {
+        if (mRing.isEmpty()) return;
+        g.setColour(Colour(0xff4fd1c5));
+        g.drawRoundedRectangle(mRing.toFloat().reduced(1.0f), 4.0f, 2.0f);
+    }
+
+private:
+    void globalFocusChanged(Component *) override
+    {
+        refresh();
+    }
+    void timerCallback() override { refresh(); }   // follows scrolling and layout changes
+
+    void refresh()
+    {
+        juce::Rectangle<int> r;
+        auto * top = getParentComponent();
+        auto * f = Component::getCurrentlyFocusedComponent();
+        if (mActive && top != nullptr && f != nullptr && top->isParentOf(f) && f->isShowing()) {
+            r = top->getLocalArea(f, f->getLocalBounds()).expanded(3);
+            for (auto * p = f->getParentComponent(); p != nullptr && p != top && ! r.isEmpty(); p = p->getParentComponent())
+                r = r.getIntersection(top->getLocalArea(p, p->getLocalBounds()).expanded(3));
+        }
+        if (r != mRing) { repaint(mRing.expanded(2)); mRing = r; repaint(mRing.expanded(2)); }
+        if (mRing.isEmpty()) stopTimer();
+        else if (! isTimerRunning()) startTimerHz(10);
+    }
+
+    bool mActive = false;
+    juce::Rectangle<int> mRing;
+};
+
+class SbFocusMouseClear : public MouseListener
+{
+public:
+    std::function<void()> onMouseDown;
+    void mouseDown(const MouseEvent &) override { if (onMouseDown) onMouseDown(); }
+};
+
 class SonobusConnectTabbedComponent : public TabbedComponent
 {
 public:
@@ -65,6 +119,11 @@ public:
     void currentTabChanged (int newCurrentTabIndex, const String& newCurrentTabName) override {
 
         editor.connectTabChanged(newCurrentTabIndex);
+    }
+
+    bool keyPressed (const KeyPress& key) override {
+        if (editor.connectKeyPressed(key)) return true;
+        return TabbedComponent::keyPressed(key);
     }
 
 protected:
@@ -135,6 +194,7 @@ publicGroupsListModel(this)
         };
         auto vp = std::make_unique<FormViewport>();
         vp->onResize = [this] { if (mServerConnectContainer) layoutServerForm(); };
+        vp->setWantsKeyboardFocus(false);   // the form scrolls; its fields take the focus, not the scroll area
         mServerConnectViewport = std::move(vp);
     }
     mPublicServerConnectViewport = std::make_unique<Viewport>();
@@ -163,6 +223,10 @@ publicGroupsListModel(this)
     mStagesView->currentStage = [this] { return processor.isConnectedToServer() ? processor.getCurrentJoinedGroup() : String(); };
     mStagesView->currentPort = [this] { return processor.getServerPortAsTyped(); };
     mStagesView->stageUserName = [this] { return processor.getShownUsername(); };
+    mStagesView->channelLimitRefusal = [this](int limit) {
+        const int sending = processor.sbSendChannelsWanted();
+        return limit > 0 && sending > limit ? SonobusAudioProcessor::sbChannelLimitText(limit, sending) : String();
+    };
     mStagesView->setDirectoryMemory(processor.getSupportDir().getChildFile("stage-directory.txt"));
     // Real stages only; the directory's made-up test stages only with the run-scoped switch SB_TEST_STAGES=1
     mStagesView->setWantTestStages(SonobusAudioProcessor::sbTapOn("SB_TEST_STAGES"));
@@ -565,14 +629,48 @@ publicGroupsListModel(this)
     setFocusContainerType(FocusContainerType::keyboardFocusContainer);
     mConnectTab->setFocusContainerType(FocusContainerType::none);
     mConnectTab->getTabbedButtonBar().setFocusContainerType(FocusContainerType::none);
-    mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(true);
-    mConnectTab->setWantsKeyboardFocus(true);
+    // Tab and Shift+Tab move through the controls of the open tab only; the tabs themselves switch with
+    // Ctrl+Tab / Ctrl+Shift+Tab and Cmd (Ctrl) + 1, 2, 3. The tab area and its bar take no focus of their own.
+    mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
+    mConnectTab->setWantsKeyboardFocus(false);
+    mStagesView->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+    mRecentsContainer->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+    mServerConnectViewport->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+    // Each tab starts where one types first; the name / instrument / Connect row comes last.
+    {
+        // Recents: the list and Clear All are no Tab stops (no ring around the whole list; Clear All is never
+        // one key press away); Tab moves through the name / instrument / Connect row.
+        mRecentsListBox->setWantsKeyboardFocus(false);
+        mClearRecentsButton->setWantsKeyboardFocus(false);
+        // Private Stage: five stops, hub, stage name, password, your name, instrument; Enter connects.
+        for (Component * c : { (Component *) mServerGroupPasswordShowButton.get(), (Component *) mServerPasteButton.get(),
+                               (Component *) mServerCopyButton.get(), (Component *) mServerShareButton.get() })
+            c->setWantsKeyboardFocus(false);
+        mPrivateBar->setConnectIsTabStop(false);
+        int order = 1;
+        for (Component * c : { (Component *) mServerHostEditor.get(), (Component *) mServerGroupEditor.get(),
+                               (Component *) mServerGroupPasswordEditor.get() })
+            c->setExplicitFocusOrder(order++);
+        mPrivateBar->setExplicitFocusOrder(order);
+    }
+#if JUCE_MAC
+    const String tabKeyPrefix = String(CharPointer_UTF8("\xe2\x8c\x98"));
+#else
+    const String tabKeyPrefix = "Ctrl+";
+#endif
     for (int i=0; i < mConnectTab->getTabbedButtonBar().getNumTabs(); ++i) {
         if (auto tabbut = mConnectTab->getTabbedButtonBar().getTabButton(i)) {
-            tabbut->setWantsKeyboardFocus(true);
+            tabbut->setWantsKeyboardFocus(false);
             tabbut->setRadioGroupId(2);
+            tabbut->setTooltip(TRANS("Keys: KEY, or Ctrl+Tab for the next tab").replace("KEY", tabKeyPrefix + String(i + 1)));
         }
     }
+
+    mFocusRing = std::make_unique<SbFocusRing>();
+    addAndMakeVisible(mFocusRing.get());
+    mFocusMouseClear = std::make_unique<SbFocusMouseClear>();
+    mFocusMouseClear->onMouseDown = [this] { if (mFocusRing) mFocusRing->setActive(false); };
+    addMouseListener(mFocusMouseClear.get(), true);
 
 
     mTabsReady = true;
@@ -587,9 +685,15 @@ publicGroupsListModel(this)
         Component::SafePointer<ConnectView> safe(this);
         Timer::callAfterDelay(15000, [safe, shots] { if (safe != nullptr) safe->runUiShots(File(shots)); });
     }
+    // Test aid: SB_UI_FOCUSWALK=<file> writes the Tab order of every tab, shortly after launch.
+    const String walk = SystemStats::getEnvironmentVariable("SB_UI_FOCUSWALK", {});
+    if (walk.isNotEmpty()) {
+        Component::SafePointer<ConnectView> safe(this);
+        Timer::callAfterDelay(15000, [safe, walk] { if (safe != nullptr) safe->runFocusWalk(File(walk)); });
+    }
 }
 
-ConnectView::~ConnectView() {}
+ConnectView::~ConnectView() { if (mFocusMouseClear) removeMouseListener(mFocusMouseClear.get()); }
 
 juce::Rectangle<int> ConnectView::getMinimumContentBounds() const {
     int defWidth = 200;
@@ -599,11 +703,122 @@ juce::Rectangle<int> ConnectView::getMinimumContentBounds() const {
 
 void ConnectView::grabInitialFocus()
 {
-    if (auto * butt = mConnectTab->getTabbedButtonBar().getTabButton(mConnectTab->getCurrentTabIndex())) {
-        butt->setWantsKeyboardFocus(true);
-        if (butt->isShowing())
-            butt->grabKeyboardFocus();
+    focusFirstInTab();
+}
+
+// The first control of the open tab takes the focus (where one types first). Phones and tablets keep the
+// focus off the text fields so the on-screen keyboard does not pop up.
+void ConnectView::focusFirstInTab()
+{
+#if ! (JUCE_IOS || JUCE_ANDROID)
+    if (auto * page = mConnectTab->getCurrentContentComponent()) {
+        if (page->isShowing()) {
+            if (auto * first = KeyboardFocusTraverser().getDefaultComponent(page)) {
+                first->grabKeyboardFocus();
+                return;
+            }
+        }
     }
+#endif
+    if (auto * page = mConnectTab->getCurrentContentComponent())
+        if (page->isShowing()) page->grabKeyboardFocus();
+}
+
+// Keyboard shortcuts on: Ctrl+Tab / Ctrl+Shift+Tab = next / previous tab, Cmd (Ctrl) + 1, 2, 3 = that tab,
+// left / right on a focused tab button = the tab beside it. A plain Tab moves through the open tab's controls.
+bool ConnectView::connectKeyPressed(const KeyPress & key)
+{
+    const auto mods = key.getModifiers();
+    // Plain Tab between fields is not a shortcut: it always works and always shows the ring.
+    if (key.isKeyCode(KeyPress::tabKey) && ! mods.isCtrlDown() && ! mods.isCommandDown() && ! mods.isAltDown()) {
+        if (mFocusRing) mFocusRing->setActive(true);
+        return false;
+    }
+    if (processor.getDisableKeyboardShortcuts()) return false;
+    auto & bar = mConnectTab->getTabbedButtonBar();
+    const int n = bar.getNumTabs();
+    if (n < 1) return false;
+    const int cur = jmax(0, mConnectTab->getCurrentTabIndex());
+    int to = -1;
+    if (key.isKeyCode(KeyPress::tabKey) && mods.isCtrlDown() && ! mods.isAltDown())
+        to = (cur + (mods.isShiftDown() ? n - 1 : 1)) % n;
+    else if (key.isKeyCode(KeyPress::tabKey) && ! mods.isAltDown()) {
+        if (mFocusRing) mFocusRing->setActive(true);   // the focus moves on as usual; show where it lands
+        return false;
+    }
+    else if (mods.isCommandDown() && ! mods.isAltDown() && ! mods.isShiftDown()
+             && key.getKeyCode() >= '1' && key.getKeyCode() < '1' + n)
+        to = key.getKeyCode() - '1';
+    else if (dynamic_cast<TabBarButton*>(Component::getCurrentlyFocusedComponent()) != nullptr && mods.withoutMouseButtons() == ModifierKeys()
+             && (key.isKeyCode(KeyPress::leftKey) || key.isKeyCode(KeyPress::rightKey)))
+        to = (cur + (key.isKeyCode(KeyPress::leftKey) ? n - 1 : 1)) % n;
+    if (to < 0) return false;
+    mConnectTab->setCurrentTabIndex(to);
+    focusFirstInTab();
+    if (mFocusRing) mFocusRing->setActive(true);
+    return true;
+}
+
+bool ConnectView::keyPressed(const KeyPress & key)
+{
+    return connectKeyPressed(key);
+}
+
+void ConnectView::runFocusWalk(const File & out)
+{
+    updateState();
+    setVisible(true);
+    toFront(false);
+    auto text = std::make_shared<String>();
+    Component::SafePointer<ConnectView> safe(this);
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [safe, text, out, step](int t) {
+        if (safe == nullptr) return;
+        auto * tabs = safe->mConnectTab.get();
+        if (t >= tabs->getNumTabs()) { out.replaceWithText(*text); return; }
+        tabs->setCurrentTabIndex(t);
+        Timer::callAfterDelay(1500, [safe, text, out, step, t] {
+            if (safe == nullptr) return;
+            auto * tabs = safe->mConnectTab.get();
+            *text << "== " << tabs->getTabNames()[t] << "\n";
+            if (auto * page = tabs->getCurrentContentComponent()) {
+                int k = 0;
+                for (auto * c : KeyboardFocusTraverser().getAllComponents(page)) {
+                    String what;
+                    if (auto * ed = dynamic_cast<TextEditor*>(c)) what = "text field '" + (ed->getTitle().isNotEmpty() ? ed->getTitle() : ed->getTextToShowWhenEmpty()) + "'";
+                    else if (auto * b = dynamic_cast<Button*>(c)) what = "button '" + (b->getButtonText().isNotEmpty() ? b->getButtonText() : (b->getTitle().isNotEmpty() ? b->getTitle() : b->getName())) + "'";
+                    else if (auto * cb = dynamic_cast<ComboBox*>(c)) what = "chooser '" + (cb->getTitle().isNotEmpty() ? cb->getTitle() : cb->getName()) + "'";
+                    else what = String(typeid(*c).name()) + " '" + c->getName() + "'";
+                    String tip;
+                    if (auto * tc = dynamic_cast<SettableTooltipClient*>(c)) tip = tc->getTooltip();
+                    const auto r = safe->getLocalArea(c, c->getLocalBounds());
+                    *text << ++k << ". " << what << "  at " << r.toString() << (r.isEmpty() ? "  (EMPTY: dead stop)" : "")
+                          << (tip.isNotEmpty() ? "  hover: " + tip.substring(0, 60) : String()) << "\n";
+                }
+                if (auto * first = KeyboardFocusTraverser().getDefaultComponent(page))
+                    *text << "first: " << first->getName() << " " << String(typeid(*first).name()) << "\n";
+                // Real key presses through the window: where does each Tab land?
+                safe->focusFirstInTab();
+                auto here = [] {
+                    auto * f = Component::getCurrentlyFocusedComponent();
+                    if (f == nullptr) return String("(nothing focused)");
+                    return String(typeid(*f).name()) + " '" + f->getName() + "' " + f->getTitle();
+                };
+                *text << "keys: start on " << here() << "\n";
+                if (auto * peer = safe->getPeer()) {
+                    for (int i = 0; i < 12; ++i) {
+                        const bool used = peer->handleKeyPress(KeyPress(KeyPress::tabKey, ModifierKeys(), '\t'));
+                        *text << "  Tab " << (i + 1) << (used ? "" : " (not used)") << " -> " << here() << "\n";
+                    }
+                    const bool used = peer->handleKeyPress(KeyPress(KeyPress::tabKey, ModifierKeys::ctrlModifier, '\t'));
+                    *text << "  Ctrl+Tab" << (used ? "" : " (not used)") << " -> tab " << tabs->getCurrentTabIndex() << ", " << here() << "\n";
+                }
+                else *text << "keys: no window peer\n";
+            }
+            (*step)(t + 1);
+        });
+    };
+    (*step)(0);
 }
 
 void ConnectView::escapePressed()
@@ -1206,6 +1421,7 @@ void ConnectView::resized()  {
     if (isVisible()) {
         mRecentsListBox->updateContent();
     }
+    if (mFocusRing) mFocusRing->setBounds(getLocalBounds());
 }
 
 // Recents is a tab in every width; in a wide window the list keeps a readable width.
@@ -1293,6 +1509,7 @@ bool ConnectView::getServerGroupAndPasswordText(String & retgroup, String & retp
 
 void ConnectView::visibilityChanged ()
 {
+    if (mFocusRing) mFocusRing->setActive(false);
     if (!isVisible()) {
         // force password show to off here
         mServerGroupPasswordShowButton->setToggleState(false, dontSendNotification);
@@ -1313,6 +1530,12 @@ void ConnectView::connectTabChanged (int newCurrentTabIndex)
         resetPrivateGroupLabels();
     }
     updateStagesActive();
+
+    // A tab opened with the mouse: the keyboard continues in that tab, not on a control of the hidden one.
+    if (isShowing()) {
+        auto * f = Component::getCurrentlyFocusedComponent();
+        if (f == nullptr || ! isParentOf(f) || ! f->isShowing()) focusFirstInTab();   // keep the keyboard inside this window
+    }
 
 }
 
@@ -1433,6 +1656,15 @@ bool ConnectView::copyInfoToClipboard(bool singleURL, String * retmessage)
 void ConnectView::textEditorReturnKeyPressed (TextEditor& ed)
 {
     DBG("Return pressed");
+
+    // Enter in a Private Stage field connects, the same as the Connect button.
+    if (&ed == mServerHostEditor.get() || &ed == mServerGroupEditor.get() || &ed == mServerGroupPasswordEditor.get()
+        || &ed == mServerUsernameEditor.get() || &ed == mServerUserPasswordEditor.get()) {
+        if (isVisible()) {
+            buttonClicked(mServerConnectButton.get());
+            return;
+        }
+    }
 
     if (&ed == mPublicServerHostEditor.get() || &ed == mPublicServerUsernameEditor.get()) {
         publicGroupLogin();

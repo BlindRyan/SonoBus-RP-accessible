@@ -513,6 +513,8 @@ struct HubPeer {
     std::string shownName;                // The name the player changed to while on the stage (sixth string); empty = userName
     std::atomic<int> colorIndex{-1};      // The player's chat colour on this stage (0..9), the same on every player's screen
     std::atomic<bool> colorFinal{false};  // Settled by the player's first report of this join (its install id decides)
+    std::atomic<bool> appNoted{false};    // This join's app report went to the previous players list
+    std::atomic<int> overLimitChannels{0};   // Channels of a stream over the stage's limit; the client thread disconnects the player
     std::string refusedName;              // A change that was turned down, so it is answered once
     std::atomic<bool> nameHeard { false };   // false until the first report after a join
     std::string hairpinVia;               // Set at join when this player's connection arrives through the router; fixed afterwards
@@ -750,12 +752,18 @@ public:
     struct RecentPlayer {
         std::string user, ip;
         std::string id;                       // the install's anonymous id as last reported; empty for older players
+        std::string appVersion, appSystem, appDaw;   // the player's app as it last reported it (see playerApp); empty for older players
         std::string location;                 // filled by the viewer, never stored
         bool lan = false;
         int64_t firstSeenMs = 0, lastJoinMs = 0, lastLeftMs = 0;   // epoch ms; lastLeftMs < lastJoinMs = still connected
         int joins = 0;
     };
     std::vector<RecentPlayer> recentPlayers(int max = 30) const;   // current session's players, newest first
+    // A player's app from its /sb/hxver report: version "1.4.0 (2026.11.24.1116)" (the plugin text after it dropped),
+    // system "Mac", "Windows", "Win VST3" (a plugin's format added when the player sent a bare system), DAW "Steinberg Cubase".
+    struct PlayerApp { std::string version, system, daw; };
+    static PlayerApp playerApp(const std::string& ver, const std::string& os, const std::string& plug);
+    static std::string playerAppText(const std::string& version, const std::string& system, const std::string& daw, bool full);   // "1.4.0 · Win VST3 · Steinberg Cubase"
     // "Previous players": everyone who joined this hub, whatever the stage name, one entry per name (last address,
     // joins, last join/leave). Newest first (connected players first). Kept in its own file next to
     // hub_sessions.json: the last 1000 names, and, when the operator sets it, only those seen in the last N days.
@@ -929,7 +937,7 @@ public:
         std::string portCheckText;           // Port-forward self-test result line
         std::string portLocalText;           // Local tier — sockets bound + host firewall inspection
         int64_t portCheckVerifiedAtMs = 0;   // Epoch ms of the last player-verified check (viewer renders local time)
-        int portCheckState = 0;              // 0 running/not run, 1 all forwarded, 2 a port failed, 3 skipped
+        int portCheckState = 0;              // 0 running/not run, 1 all forwarded, 2 a required port failed, 3 skipped, 4 only the audio port failed
         bool portCheckBlocked = false;       // the last verdict from outside: a required port is closed
         bool publicAddressUnknown = false;   // no public address found at start: players outside cannot be given one
         std::string portCheckFailed;         // which one, e.g. "UDP 12999"
@@ -1697,11 +1705,18 @@ private:
     std::string hairpinViaFor(const std::string& user, const std::string& peerIp);
     void sendLanHint(const struct sockaddr* to, socklen_t tolen);
     // Install ids as players report them: queued by the receive thread, handled on the client thread.
-    struct PlayerIdNote { std::string user, id; struct sockaddr_storage addr; socklen_t addrlen; };
+    struct PlayerIdNote { std::string user, id; struct sockaddr_storage addr; socklen_t addrlen;
+                          bool checkId = false; PlayerApp app; };   // checkId: a new install id to check against the removals
     std::mutex mIdNoteMutex;
     std::vector<PlayerIdNote> mIdNotes;
     std::atomic<bool> mIdNotesPending{false};
     void handlePlayerIdNotes();
+    // The stage's channel limit. A stream over it is flagged by the format handler; the client thread tells the
+    // player why and closes their connection (no removal: they can rejoin at once).
+    std::atomic<bool> mChannelLimitPending{false};
+    std::atomic<bool> mLimitAnnouncePending{false};   // the limit changed: every player is told
+    void handleChannelLimit();
+    void sendStageLimit(const struct sockaddr* to, socklen_t tolen);
     int mStageListingState = 0;
     std::string mStageListingText;
     std::atomic<uint64_t> mStageGen{0};

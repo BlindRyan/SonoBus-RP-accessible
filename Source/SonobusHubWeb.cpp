@@ -22,6 +22,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <poll.h>
 #include <unistd.h>
@@ -105,8 +106,9 @@ void SonobusHubWeb::threadMain() {
     }
 }
 
-bool SonobusHubWeb::authorised(const std::string& headers, bool* offered) const {
+bool SonobusHubWeb::authorised(const std::string& headers, bool* offered, size_t* offeredHash) const {
     if (offered) *offered = false;
+    if (offeredHash) *offeredHash = 0;
     if (mPassword.empty()) return true;
     const std::string key = "authorization: basic ";
     std::string low; low.reserve(headers.size());
@@ -117,16 +119,38 @@ bool SonobusHubWeb::authorised(const std::string& headers, bool* offered) const 
     const std::string cred = b64decode(headers.substr(p + key.size(), e - p - key.size()));
     const size_t colon = cred.find(':'); if (colon == std::string::npos) return false;
     const std::string pw = cred.substr(colon + 1);
+    if (offeredHash) *offeredHash = std::hash<std::string>()(pw);
     if (pw.size() != mPassword.size()) return false;
     unsigned diff = 0; for (size_t i = 0; i < pw.size(); ++i) diff |= (unsigned)(pw[i] ^ mPassword[i]);
     return diff == 0;
 }
 
-// Sign-in lockout: kLoginMaxWrong wrong passwords from one address inside kLoginWindowMs refuse that address for
-// kLoginBlockMs. The table is capped; the address heard from longest ago makes room.
+// Sign-in lockout: kLoginMaxWrong different wrong passwords from one address inside kLoginWindowMs refuse that
+// address for kLoginBlockMs. The same wrong password sent again (a browser repeating itself, a page left open) is
+// not a new guess. The table is capped; the address heard from longest ago makes room.
 static constexpr int kLoginMaxWrong = 5;
 static constexpr long long kLoginWindowMs = 15LL * 60 * 1000, kLoginBlockMs = 15LL * 60 * 1000;
 static constexpr size_t kLoginTableMax = 1024;
+
+// The hub's own machine and its local network are never refused: the lockout is against guessing from outside.
+// Local = loopback, or a private address inside the subnet of one of this machine's adapters.
+static bool loginExempt(uint32_t ipNet) {
+    const uint32_t ip = ntohl(ipNet);
+    if ((ip >> 24) == 127) return true;
+    const bool priv = (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 16) == 0xA9FE;
+    if (!priv) return false;
+    struct ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return false;
+    bool local = false;
+    for (auto* ifa = list; ifa && !local; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || !ifa->ifa_netmask || ifa->ifa_addr->sa_family != AF_INET) continue;
+        const uint32_t a = ntohl(reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr)->sin_addr.s_addr);
+        const uint32_t m = ntohl(reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_netmask)->sin_addr.s_addr);
+        if (m != 0 && m != 0xffffffffu && (a & m) == (ip & m)) local = true;
+    }
+    freeifaddrs(list);
+    return local;
+}
 
 long long SonobusHubWeb::loginBlockedForMs(uint32_t ip, long long nowMs) {
     const auto it = mLogins.find(ip);
@@ -136,7 +160,7 @@ long long SonobusHubWeb::loginBlockedForMs(uint32_t ip, long long nowMs) {
     return 0;
 }
 
-void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs) {
+void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs, size_t pwHash) {
     auto it = mLogins.find(ip);
     if (it == mLogins.end()) {
         if (mLogins.size() >= kLoginTableMax) {
@@ -155,12 +179,17 @@ void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs) {
     LoginTrack& t = it->second;
     if (t.wrong == 0 || nowMs - t.firstWrongMs > kLoginWindowMs) { t.wrong = 0; t.firstWrongMs = nowMs; }
     t.lastMs = nowMs;
-    if (++t.wrong < kLoginMaxWrong) return;
-    t.blockedUntilMs = nowMs + kLoginBlockMs;
+    static_assert(sizeof(t.tried) / sizeof(t.tried[0]) >= (size_t) kLoginMaxWrong, "one slot per counted password");
+    for (int i = 0; i < t.wrong; ++i) if (t.tried[i] == pwHash) return;   // the same wrong password again
+    t.tried[t.wrong] = pwHash;
     char text[INET_ADDRSTRLEN] = {};
     struct in_addr a; a.s_addr = ip;
     inet_ntop(AF_INET, &a, text, sizeof(text));
-    std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(kLoginMaxWrong) + " wrong passwords within 15 minutes\n";
+    ++t.wrong;
+    std::cout << "[HUB-WEB] wrong password from " + std::string(text) + " (" + std::to_string(t.wrong) + " of " + std::to_string(kLoginMaxWrong) + ")\n";
+    if (t.wrong < kLoginMaxWrong) return;
+    t.blockedUntilMs = nowMs + kLoginBlockMs;
+    std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(kLoginMaxWrong) + " different wrong passwords within 15 minutes\n";
 }
 
 static void sendAll(int fd, const char* data, size_t size) {
@@ -309,7 +338,7 @@ body{padding:12px 10px 32px}.card{padding:12px}.updbar,.pcbar{margin:-12px -10px
  <div id="osall" style="display:none"><h2 style="margin-top:20px" title="Who is on the other stages of this hub server, as each stage reports it (a few seconds old)">Players on other stages<span id="opcount" style="color:var(--dim);font-weight:400;font-size:13px;margin-left:12px"></span></h2>
  <div class="wrap"><table id="optable" class="cards"><colgroup><col style="width:220px"><col style="width:230px"><col style="width:160px"><col style="width:110px"><col style="width:60px"></colgroup><thead><tr><th>Player</th><th>Stage</th><th>Instrument</th><th>Connected</th><th>Net</th></tr></thead><tbody id="oprows"></tbody></table></div></div>
  <h2 style="margin-top:20px" title="Everyone who joined this hub, newest first (the last 1000). Removed players stay at the top until you allow them back. Remove keeps a player out, like Kick; the X only takes a name off this list.">Previous players<span id="pvcount" style="color:var(--dim);font-weight:400;font-size:13px;margin-left:12px"></span><button id="pvclear" class="srm" style="display:none;font-weight:400;margin-left:16px;vertical-align:2px" title="Take everyone who is not connected off this list. Removed players stay removed.">Clear list</button></h2>
- <div class="wrap"><table id="pvtable" class="cards"><colgroup><col style="width:220px"><col style="width:190px"><col style="width:190px"><col style="width:60px"><col style="width:52px"><col style="width:236px"><col style="width:104px"><col style="width:40px"></colgroup><thead><tr><th title="The name the player joined with">Player</th><th title="City / region looked up from the player's last address">Location</th><th title="When this player was last on the stage">Last seen</th><th class="num" title="How many times this player has joined">Joins</th><th title="Whether this player is on the local network or the internet">Net</th><th title="For a player you removed: how long the removal lasts. Point at it to see the address.">Status</th><th></th><th></th></tr></thead><tbody id="prevrows"><tr><td colspan="8" class="d">loading…</td></tr></tbody></table></div>
+ <div class="wrap"><table id="pvtable" class="cards"><colgroup><col style="width:220px"><col style="width:190px"><col style="width:190px"><col style="width:60px"><col style="width:52px"><col style="width:200px"><col style="width:236px"><col style="width:104px"><col style="width:40px"></colgroup><thead><tr><th title="The name the player joined with">Player</th><th title="City / region looked up from the player's last address">Location</th><th title="When this player was last on the stage">Last seen</th><th class="num" title="How many times this player has joined">Joins</th><th title="Whether this player is on the local network or the internet">Net</th><th title="The player's app as it last reported it: version, system, DAW for the plugins. Point at it for the build.">App</th><th title="For a player you removed: how long the removal lasts. Point at it to see the address.">Status</th><th></th><th></th></tr></thead><tbody id="prevrows"><tr><td colspan="9" class="d">loading…</td></tr></tbody></table></div>
 
  <h2 style="margin-top:20px" title="Stages this hub has served (newest first). Click one to see its players and to switch the hub back to it with the settings it ran with.">Recent stages</h2>
  <div class="wrap"><table id="stable" class="cards"><colgroup><col style="width:220px"><col style="width:190px"><col style="width:190px"><col style="width:70px"><col><col style="width:44px"></colgroup><thead><tr><th>Stage</th><th>First used</th><th>Last used</th><th class="num">Players</th><th title="Stage link (this hub's address + that stage name and password)">Stage link</th><th></th></tr></thead><tbody id="sessions"><tr><td colspan="6" class="d">loading…</td></tr></tbody></table></div>
@@ -368,7 +397,7 @@ const kb=(b)=> b<0?'–':(b*8>=1e6?(b*8/1e6).toFixed(1)+' Mb/s':Math.round(b*8/1
 const LATC={g:__LATG__,y:__LATY__,rg:__LATRG__,ry:__LATRY__};   // shared thresholds (SbLatencyColours.h), filled at serve time
 const col=(v,g,y)=> v<g?'g':v<y?'y':'r';
 // Upload a full stage needs: every player gets every other player's stream, 2 channels each at about 2.4 Mbit/s.
-const stageLimits=(mp,mc,out)=>{const pl=mp>0?mp+' players':'no player limit',ch=mc>0?mc+' channels each':'no channel limit';
+const stageLimits=(mp,mc,out)=>{const pl=mp>0?mp+(mp==1?' player':' players'):'no player limit',ch=mc>0?mc+(mc==1?' channel each':' channels each'):'no channel limit';
  if(mp<=0)return `Limits: ${pl}, ${ch}. Upload now ${kb(out)}.`;
  const x=mp*(mp-1)*2.4,xs=x<999.5?Math.round(x)+' Mbit/s':(x/1000).toFixed(1)+' Gbit/s';
  return `Limits: ${pl}, ${ch}. A full stage needs about ${xs} upload (2 channels each); now ${kb(out)}.`;};
@@ -445,9 +474,9 @@ async function tick(){
  npeers=d.peers.length;setT($('pcount'),d.peers.length+' now · '+(h.playersSinceStart||0)+' since hub start');drawOtherPlayers();
  setT($('where'),(h.platform||'')+(h.location?'  ·  '+h.location:''));
  setT($('link'),h.joinLink||'');
- const pcc=h.portCheckState==1?'g':h.portCheckState==2?'r':'d';
+ const pcc=h.portCheckState==1?'g':h.portCheckState==2?'r':h.portCheckState==4?'y':'d';
  const pcat=h.portVerifiedAtMs>0?' at '+new Date(h.portVerifiedAtMs).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
- setH($('pc'),`<span class="${pcc}">${esc((h.portCheck||'').replace(')',pcat+')'))}</span>`);
+ {const pct=esc((h.portCheck||'').replace(')',pcat+')'));setH($('pc'),`<span class="${pcc}">${h.portCheckState==4?pct.replace('BLOCKED','<span class="r">BLOCKED</span>'):pct}</span>`);}
  setH($('pcl'),esc(h.portLocal||''));
  {const pb=$('pcbar'),on=!!h.portCheckBlocked||!!h.publicAddressUnknown;if(on)setT(pb,h.publicAddressUnknown?'Players outside your network cannot join: the hub could not find its public address. Check the internet connection, then restart the hub.':'Players outside your network cannot join: '+(h.portCheckFailed||'a required port')+' is closed.'+((h.stageListingState|0)?' The stage is not listed until the port check passes.':''));
   if((pb.style.display!=='none')!==on)pb.style.display=on?'block':'none';}
@@ -536,7 +565,7 @@ function drawOtherPlayers(){const box=$('osall');const st=(osManage&&osList.leng
  setT($('osfwd'),d.forward||'');
  if(!osPre){osPre=true;$('oscity').value=d.city||'';$('osregion').value=d.region||'';$('osrgl').innerHTML=(d.regionCodes||'').split(',').filter(c=>c).map(c=>'<option value="'+c+'">').join('');}
  const w=$('oswarn');w.style.display=d.warning?'':'none';setT(w,d.warning||'');
- setH($('osrows'),osList.length?osList.map((x,i)=>`<tr><td class="user">${x.group?esc(x.group):'<span class="d">–</span>'}${x.locked?'&nbsp;&#128274;':''}</td><td class="pl"><span class="link" title="${esc(x.file)}">${esc(x.file.replace(/[\\/]hub_settings\.json$/,''))}</span>${x.managed?'':' <span class="d" title="This stage was added by its path. This hub starts and stops it; its folder is not this hub\'s to move.">(added by path)</span>'}${x.problem?' <span class="r">'+esc(x.problem)+'</span>':''}</td><td>${x.serverPort} / ${x.udpPort} / ${x.webPort>0?`${x.webPort}`:'<span class="d">off</span>'}</td><td>${x.stopping?'<span class="y">stopping…</span>':x.running?'<span class="g">running</span>':'<span class="d">stopped</span>'}${x.running&&!x.stopping&&x.portState>=0?`<div style="font-size:12px" class="${x.portState===1?'g':x.portState===2?'r':'d'}" title="${esc(x.portText||'')}">${x.portState===1?'ports open':x.portState===2?'ports closed':'ports: no verdict yet'}</div>`:''}</td><td>${x.running&&x.players>=0?x.players+' · '+osRate(x.inBps)+' / '+osRate(x.outBps):'<span class="d">–</span>'}</td><td>${d.control?(x.running?`<button class="osb warn" data-a="stop" data-i="${i}" title="Quit that stage cleanly. Its players drop.">Stop</button> <button class="osb" data-a="checkports" data-i="${i}" title="Test now whether players outside this network can reach this stage.">Check ports</button>`:`<button class="osb" data-a="start" data-i="${i}" title="Start that stage">Start</button>`)+' '+(x.webPort>0?`<button class="osb" data-a="open" data-i="${i}" title="Open this stage's own page here: its Status, Settings and Log.">Open</button>`:`<button class="osb" disabled title="This stage has no web page (no web page password). Set one in its hub_settings.json, or use its window.">Open</button>`)+' '+(x.managed?`<button class="osb srm" data-a="delete" data-i="${i}" title="Stop this stage, take it out of the Stages Directory and move its folder to stages-deleted.">Delete</button>`:(x.running?'':`<button class="osb srm" data-a="forget" data-i="${i}" title="Take it off this list. Its folder and files stay.">Forget</button>`))+(x.moveTo>0&&!x.stopping?` <button class="osb" data-a="moveports" data-i="${i}" title="Move this stage to the next free ports of the row, ${x.moveTo} / ${x.moveTo+1}, so one range is forwarded for all stages. Its name, players and directory identity stay.">Move ports</button>`:''):''}</td></tr>`).join(''):'<tr><td colspan="6" class="d">no other stages yet</td></tr>');osCheck();}catch(e){}}
+ setH($('osrows'),osList.length?osList.map((x,i)=>`<tr><td class="user">${x.group?esc(x.group):'<span class="d">–</span>'}${x.locked?'&nbsp;&#128274;':''}</td><td class="pl"><span class="link" title="${esc(x.file)}">${esc(x.file.replace(/[\\/]hub_settings\.json$/,''))}</span>${x.managed?'':' <span class="d" title="This stage was added by its path. This hub starts and stops it; its folder is not this hub\'s to move.">(added by path)</span>'}${x.problem?' <span class="r">'+esc(x.problem)+'</span>':''}</td><td>${x.serverPort} / ${x.udpPort} / ${x.webPort>0?`${x.webPort}`:'<span class="d">off</span>'}</td><td>${x.stopping?'<span class="y">stopping…</span>':x.running?'<span class="g">running</span>':'<span class="d">stopped</span>'}${x.running&&!x.stopping&&x.portState>=0?`<div style="font-size:12px" class="${x.portState===1?'g':x.portState===2?'r':x.portState===4?'y':'d'}" title="${esc(x.portText||'')}">${x.portState===1?'ports open':x.portState===2?'ports closed':x.portState===4?'audio port blocked':'ports: no verdict yet'}</div>`:''}</td><td>${x.running&&x.players>=0?x.players+' · '+osRate(x.inBps)+' / '+osRate(x.outBps):'<span class="d">–</span>'}</td><td>${d.control?(x.running?`<button class="osb warn" data-a="stop" data-i="${i}" title="Quit that stage cleanly. Its players drop.">Stop</button> <button class="osb" data-a="checkports" data-i="${i}" title="Test now whether players outside this network can reach this stage.">Check ports</button>`:`<button class="osb" data-a="start" data-i="${i}" title="Start that stage">Start</button>`)+' '+(x.webPort>0?`<button class="osb" data-a="open" data-i="${i}" title="Open this stage's own page here: its Status, Settings and Log.">Open</button>`:`<button class="osb" disabled title="This stage has no web page (no web page password). Set one in its hub_settings.json, or use its window.">Open</button>`)+' '+(x.managed?`<button class="osb srm" data-a="delete" data-i="${i}" title="Stop this stage, take it out of the Stages Directory and move its folder to stages-deleted.">Delete</button>`:(x.running?'':`<button class="osb srm" data-a="forget" data-i="${i}" title="Take it off this list. Its folder and files stay.">Forget</button>`))+(x.moveTo>0&&!x.stopping?` <button class="osb" data-a="moveports" data-i="${i}" title="Move this stage to the next free ports of the row, ${x.moveTo} / ${x.moveTo+1}, so one range is forwarded for all stages. Its name, players and directory identity stay.">Move ports</button>`:''):''}</td></tr>`).join(''):'<tr><td colspan="6" class="d">no other stages yet</td></tr>');osCheck();}catch(e){}}
 $('osrows').addEventListener('click',async(ev)=>{const b=ev.target.closest('button.osb');if(!b)return;const x=osList[Number(b.dataset.i)],a=b.dataset.a;if(!x)return;const nm=x.group||x.file;
  if(a==='open'){location.href='http://'+location.hostname+':'+x.webPort+'/';return;}
  if(a==='stop'&&!confirm('Stop the stage "'+nm+'"? Its players drop.'))return;
@@ -584,13 +613,13 @@ const lastSeen=(p)=>p.lastLeftMs<p.lastJoinMs?'<span class="g">connected</span>'
 const rmText=(p)=>p.kind==='permanent'?'Removed for good':p.kind==='restart'?'Removed until the hub restarts':'Removed · '+Math.max(1,Math.ceil(p.leftSec/60))+' min left';
 const pvName=(p)=>`<td class="user">${p.user?esc(p.user):'<span class="d">–</span>'}${p.aka?`<span class="aka" title="The same player joined under these names too">also seen as ${esc(p.aka)}</span>`:''}</td>`;
 function pvRow(p,i){const seen=p.joins>0,gone=p.lastLeftMs>=p.lastJoinMs;
- const head=`${pvName(p)}<td>${p.location?esc(p.location):'<span class="d">–</span>'}</td><td>${seen?lastSeen(p):'<span class="d">–</span>'}</td><td class="num">${seen?p.joins:'<span class="d">–</span>'}</td><td>${seen?(p.lan?'LAN':'WAN'):'<span class="d">–</span>'}</td>`;
+ const head=`${pvName(p)}<td>${p.location?esc(p.location):'<span class="d">–</span>'}</td><td>${seen?lastSeen(p):'<span class="d">–</span>'}</td><td class="num">${seen?p.joins:'<span class="d">–</span>'}</td><td>${seen?(p.lan?'LAN':'WAN'):'<span class="d">–</span>'}</td><td title="${esc(p.appFull||'')}">${p.app?esc(p.app):'<span class="d">–</span>'}</td>`;
  if(p.removed){const full=rmText(p)+(p.addr?' · address '+p.addr:'')+' · removed '+ft(p.removedAtMs)+(p.removedUser&&p.removedUser!==p.user?' as '+p.removedUser:'');
   return `<tr class="rm">${head}<td class="rmst" title="${esc(full)}">${rmText(p)}</td><td>${pvEnabled?`<button class="slink allow" data-i="${i}" title="Let this player join again now">Allow back</button>`:''}</td><td title="Allow back first">${pvEnabled?'<button class="srm pvx" disabled title="Allow back first">✕</button>':''}</td></tr>`;}
  return `<tr>${head}<td></td><td>${pvEnabled?`<button class="kick prv" data-i="${i}" title="Keep this player out of the stage. You choose how long.">Remove</button>`:''}</td><td>${pvEnabled&&gone?`<button class="srm pvx" data-i="${i}" title="Take this player off the list">✕</button>`:''}</td></tr>`;}
 async function loadPrev(){try{const r=await fetch(api('/api/previous'),{cache:'no-store'});if(!r.ok)return;pvList=(await r.json()).players||[];
  setT($('pvcount'),pvList.length?String(pvList.length):'');$('pvclear').style.display=pvEnabled&&pvList.some(p=>!p.removed&&p.lastLeftMs>=p.lastJoinMs)?'':'none';
- setH($('prevrows'),pvList.length?pvList.map(pvRow).join(''):'<tr><td colspan="8" class="d">nobody has joined yet</td></tr>');}catch(e){}}
+ setH($('prevrows'),pvList.length?pvList.map(pvRow).join(''):'<tr><td colspan="9" class="d">nobody has joined yet</td></tr>');}catch(e){}}
 $('prevrows').addEventListener('click',async(ev)=>{const a=ev.target.closest('button.allow');if(a){const p=pvList[Number(a.dataset.i)];if(!p)return;a.disabled=true;
   try{const r=await post('/api/unkick',{user:p.removedUser,addr:p.addr||''});const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)alert(d.error||('Allow back failed (HTTP '+r.status+')'));}catch(e){alert('allow back failed: '+e);}
   $('prevrows').dataset.h='';loadPrev();return;}
@@ -625,7 +654,7 @@ function fieldHtml(f){
  const id='f_'+f.key,tip=esc(f.tip||'');let inp;
  if(f.kind==4) return `<div class="row ml"><label for="${id}" title="${tip}">${esc(f.label)}</label><span class="tag ${f.tier}" title="Takes effect as soon as you save.">${f.tier}</span><textarea id="${id}" rows="5" maxlength="2000" title="${tip}" oninput="taFit(this)">${esc(f.value)}</textarea>${f.hint?`<div class="hint">${esc(f.hint)}</div>`:''}</div>`;
  if(f.kind==1) inp=`<input type="checkbox" id="${id}" ${f.value=='1'?'checked':''} title="${tip}">`;
- else if(f.kind==2) inp=`<select id="${id}" title="${tip}">${f.choices.split(',').map(c=>`<option value="${esc(c)}" ${c==f.value?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
+ else if(f.kind==2) inp=`<select id="${id}" title="${tip}">${(f.choices.split(',').includes(f.value)||!f.value?f.choices:f.choices+','+f.value).split(',').map(c=>`<option value="${esc(c)}" ${c==f.value?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
  else if(f.kind==3&&f.key=='group_password') return pwBlock(f);
  else if(f.kind==3) inp=`<span style="display:flex;gap:8px;align-items:center"><input type="text" class="mask" id="${id}" value="" placeholder="${f.set?'Type a new password to change it':'(no password)'}" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" style="flex:1 1 auto" title="${tip} To change it: type the new one, then Save &amp; Restart."><button type="button" class="eye" style="margin-left:0" data-for="${id}" title="Show or hide what you typed">show</button></span>`;
  else if(f.key=='location_region'||f.key=='location_city'){const miss=!f.value;inp=`<input type="text" id="${id}" value="${esc(f.value)}" ${f.key=='location_region'?'list="rgl" ':''}placeholder="${miss?'needed':''}" style="${miss?'border-color:#ff5e5e':''}" title="${tip}">`+(f.key=='location_region'?'<datalist id="rgl"></datalist>':'');}
@@ -866,9 +895,10 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp) {
                                      "Retry-After: " + std::to_string(leftS) + "\r\n"));
             return;
         }
-        bool offered = false;
-        if (!authorised(req, &offered)) {
-            if (offered) loginWrong(fromIp, nowMs);   // a request without a password is the browser asking, not a guess
+        bool offered = false; size_t offeredHash = 0;
+        if (!authorised(req, &offered, &offeredHash)) {
+            // A request without a password is the browser asking, not a guess.
+            if (offered && !loginExempt(fromIp)) loginWrong(fromIp, nowMs, offeredHash);
             sendAll(fd, httpResponse(401, "Unauthorized", "text/plain", "password required\n", "WWW-Authenticate: Basic realm=\"SonoBus RP Hub\"\r\n"));
             return;
         }
@@ -1260,6 +1290,9 @@ std::string SonobusHubWeb::previousJson() const {
         o << "{\"user\":\"" << jsonEscape(r.user) << "\",\"location\":\"" << jsonEscape(r.joins > 0 ? locationFor(r.ip, r.lan) : std::string()) << "\",\"lan\":" << (r.lan ? "true" : "false")
           << ",\"lastJoinMs\":" << r.lastJoinMs << ",\"lastLeftMs\":" << r.lastLeftMs << ",\"joins\":" << r.joins << ",\"removed\":" << (row.removed ? "true" : "false");
         if (!row.alsoSeenAs.empty()) o << ",\"aka\":\"" << jsonEscape(row.alsoSeenAs) << "\"";
+        if (!r.appVersion.empty())   // the player's app as it last reported it; the hover shows the build
+            o << ",\"app\":\"" << jsonEscape(SonobusHubServer::playerAppText(r.appVersion, r.appSystem, r.appDaw, false))
+              << "\",\"appFull\":\"" << jsonEscape(SonobusHubServer::playerAppText(r.appVersion, r.appSystem, r.appDaw, true)) << "\"";
         if (row.removed) {
             const auto& b = row.removal;
             const bool timed = b.kind == SonobusHubServer::RemovalKind::Timed;
@@ -1427,7 +1460,7 @@ std::string SonobusHubWeb::settingsJson() const {
         o << "{\"col\":" << sp.col << ",\"key\":" << (sp.key ? "\"" + jsonEscape(sp.key) + "\"" : "null")
           << ",\"tip\":\"" << jsonEscape(sp.key ? hs::tipFor(sp.key) : "") << "\""
           << ",\"label\":\"" << jsonEscape(sp.label) << "\",\"kind\":" << sp.kind
-          << ",\"choices\":\"" << jsonEscape(sp.choices ? sp.choices : "") << "\"";
+          << ",\"choices\":\"" << jsonEscape(sp.key && std::strcmp(sp.key, "stage_genre") == 0 ? hs::stageGenreChoices() : std::string(sp.choices ? sp.choices : "")) << "\"";
         if (sp.hint) o << ",\"hint\":\"" << jsonEscape(sp.hint) << "\"";
         if (sp.key && enabled) {
             const std::string v = hs::getValueString(*mArgs, sp.key).toStdString();

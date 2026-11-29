@@ -47,8 +47,8 @@ set(DISPLAY_VERSION "${PROJECT_VERSION}${BETA_VERSION_SUFFIX}")
 # Shown on the web page / About as "Hub 1.0.0 (build <commit>, <date>)". Bump here on hub releases.
 # Apple-style versioning — marketing version (CFBundleShortVersionString) + date build id
 # (CFBundleVersion, stamped by the release scripts as YYYY.MM.DD.HHMM). The updater keeps comparing the DATE build.
-set(SONOBUS_PLUS_VERSION "1.4.0")
-set(SONOBUS_HUB_VERSION "1.3.7")
+set(SONOBUS_PLUS_VERSION "1.4.1")
+set(SONOBUS_HUB_VERSION "1.3.8")
 # the client's date build id + source commit as compile-time defines for platforms
 # without an Info.plist (Windows/Linux). Mac bundles still read CFBundleVersion/SBPlusCommit stamped at release.
 #   -DSONOBUS_PLUS_BUILD=YYYY.MM.DD.HHMM[-dev]   (a build script passes the configure time)
@@ -635,8 +635,11 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
        endif()
      
        if (TARGET ${target_name}_Standalone)
-           # make linux executable all lower case
+           # the Linux program is lower case; the player is "sonobus-rp"
            string(TOLOWER ${target_name} tmptargname)
+           if (tmptargname STREQUAL "sonobus")
+               set(tmptargname "sonobus-rp")
+           endif()
 
            set_target_properties("${target_name}_Standalone"
 	     PROPERTIES
@@ -782,7 +785,7 @@ if (APPLE)   # the Mac hub (mach timing, bundle stamping); the Linux and Windows
 # A Mac .app bundle, launched via `open -a`. The inner binary with --nogui runs the headless
 # code path (SonobusHubMain.cpp::runHeadless).
 juce_add_gui_app(SonoBusHub
-    PRODUCT_NAME "sonobus-hub"
+    PRODUCT_NAME "sonobus-rp-hub"
     COMPANY_NAME "Random Planet"   # the hub is Random Planet's own product (the client keeps Sonosaurus)
     COMPANY_COPYRIGHT "© 2026 Jason Buecker (Random Planet)"   # NSHumanReadableCopyright
     BUNDLE_ID "com.randomplanet.SonoBusRPHub"   # release identity
@@ -792,7 +795,7 @@ juce_add_gui_app(SonoBusHub
     ICON_SMALL "images/sonobus_hub_icon_mac_256.png"
     # The hub opens no audio device, so macOS would App-Nap it when its window loses focus and starve
     # the receive thread. LSAppNapIsDisabled here, plus disableAppNap() at startup.
-    # Finder/Dock/menu-bar name "SonoBus RP Hub" (executable + artefact stay sonobus-hub)
+    # Finder/Dock/menu-bar name "SonoBus RP Hub"; the executable and the artefact are sonobus-rp-hub
     PLIST_TO_MERGE "<plist version=\"1.0\"><dict><key>NSLocalNetworkUsageDescription</key><string>SonoBus RP Hub relays audio to players on your local network.</string><key>LSAppNapIsDisabled</key><true/><key>CFBundleDisplayName</key><string>SonoBus RP Hub</string><key>CFBundleName</key><string>SonoBus RP Hub</string><key>CFBundleShortVersionString</key><string>${SONOBUS_HUB_VERSION}</string><key>SBPlusUpstreamBase</key><string>${PROJECT_VERSION}</string></dict></plist>"
 )
 
@@ -820,6 +823,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubDirectory.h
     Source/SonobusHubLayout.cpp
     Source/SonobusHubLayout.h
+    Source/SonobusHubRename.cpp
+    Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
 
     deps/aoo/lib/src/source.cpp
@@ -847,8 +852,12 @@ if(APPLE)
 endif()
 
 juce_generate_juce_header(SonoBusHub)
-# The hub shows as "SonoBus RP Hub" in Finder / Dock / menu bar. The
-# executable and the artefact stay "sonobus-hub" (deploy scripts, pgrep patterns and the on-disk bundle path key on it).
+# The hub shows as "SonoBus RP Hub" in Finder / Dock / menu bar; the executable is "sonobus-rp-hub".
+# Hubs up to 1.3.7 start Contents/MacOS/sonobus-hub after they update themselves, so that name stays as a link to
+# the program (which then continues under its own name, see SonobusHubRename.cpp).
+add_custom_command(TARGET SonoBusHub POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E create_symlink "sonobus-rp-hub" "$<TARGET_BUNDLE_CONTENT_DIR:SonoBusHub>/MacOS/sonobus-hub"
+    COMMENT "Linking the former program name to the hub")
 add_custom_command(TARGET SonoBusHub POST_BUILD
     COMMAND /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SonoBus RP Hub" "$<TARGET_BUNDLE_DIR:SonoBusHub>/Contents/Info.plist"
     COMMAND /usr/libexec/PlistBuddy -c "Set :CFBundleName SonoBus RP Hub" "$<TARGET_BUNDLE_DIR:SonoBusHub>/Contents/Info.plist"
@@ -902,9 +911,9 @@ endif()
 endif()   # APPLE (hub target)
 
 # LINUX HUB — headless console build of the same hub (SonobusHubServer + Settings + web status page),
-# no JUCE GUI modules, no X11, same AOO sources. Target name SonoBusHub, executable sonobus-hub (matches the Mac bundle binary).
+# no JUCE GUI modules, no X11, same AOO sources. Target name SonoBusHub; the package installs it as sonobus-rp-hub.
 if (UNIX AND NOT APPLE)
-juce_add_console_app(SonoBusHub PRODUCT_NAME "sonobus-hub" COMPANY_NAME "Random Planet")   # Random Planet
+juce_add_console_app(SonoBusHub PRODUCT_NAME "sonobus-rp-hub" COMPANY_NAME "Random Planet")   # Random Planet
 target_sources(SonoBusHub PRIVATE
     Source/SonobusHubMain.cpp
     Source/SonobusHubServer.cpp
@@ -923,6 +932,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubDirectory.h
     Source/SonobusHubLayout.cpp
     Source/SonobusHubLayout.h
+    Source/SonobusHubRename.cpp
+    Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -944,12 +955,13 @@ juce_generate_juce_header(SonoBusHub)
 target_include_directories(SonoBusHub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/aoo/lib ${CMAKE_CURRENT_SOURCE_DIR}/deps/aoo/deps)
 target_compile_definitions(SonoBusHub PRIVATE USE_CODEC_OPUS=1 AOO_TIMEFILTER_CHECK=0 AOO_STATIC SONOBUS_HUB_NOGUI=1 SONOBUS_HUB_WEB_VERSION="${DISPLAY_VERSION}" SONOBUS_HUB_VERSION="${SONOBUS_HUB_VERSION}" SONOBUS_HUB_BUILD="${SONOBUS_HUB_BUILD}" SONOBUS_HUB_COMMIT="${SONOBUS_HUB_COMMIT}" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=0)
 target_link_libraries(SonoBusHub PRIVATE juce::juce_core juce::juce_events juce::juce_data_structures juce::juce_recommended_config_flags opus pthread)   # data_structures for the layout ValueTree
+set_target_properties(SonoBusHub PROPERTIES OUTPUT_NAME "sonobus-rp-hub")
 endif()   # Linux hub
 
-# WINDOWS HUB — the Mac hub's window (default) and the headless mode (--nogui, web status page). Executable sonobus-hub.exe.
+# WINDOWS HUB — the Mac hub's window (default) and the headless mode (--nogui, web status page). Executable sonobus-rp-hub.exe.
 if (WIN32)
 juce_add_gui_app(SonoBusHub
-    PRODUCT_NAME "sonobus-hub"
+    PRODUCT_NAME "sonobus-rp-hub"
     COMPANY_NAME "Random Planet"
     COMPANY_COPYRIGHT "Copyright 2026 Jason Buecker (Random Planet)"   # ASCII for the resource file
     VERSION "${SONOBUS_HUB_VERSION}"   # file properties show the hub version
@@ -977,6 +989,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubDirectory.h
     Source/SonobusHubLayout.cpp
     Source/SonobusHubLayout.h
+    Source/SonobusHubRename.cpp
+    Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
     Source/SonobusHubCompat.h
     deps/aoo/lib/src/source.cpp
@@ -1004,11 +1018,11 @@ target_compile_definitions(SonoBusHub PRIVATE USE_CODEC_OPUS=1 AOO_TIMEFILTER_CH
 target_link_libraries(SonoBusHub PRIVATE juce::juce_gui_extra juce::juce_gui_basics juce::juce_graphics juce::juce_events juce::juce_core juce::juce_data_structures juce::juce_cryptography juce::juce_recommended_config_flags opus ws2_32 iphlpapi winmm avrt)   # cryptography: the update checksum
 # A windowed program that keeps the standard main(); the headless mode attaches to the console it was started from.
 target_link_options(SonoBusHub PRIVATE /ENTRY:mainCRTStartup)
-set_target_properties(SonoBusHub PROPERTIES OUTPUT_NAME "sonobus-hub")
+set_target_properties(SonoBusHub PROPERTIES OUTPUT_NAME "sonobus-rp-hub")
 # third-party notices next to the program (the About window points at them)
 add_custom_command(TARGET SonoBusHub POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LICENSES-HUB.txt" "$<TARGET_FILE_DIR:SonoBusHub>/LICENSES-HUB.txt"
-    COMMENT "Copying LICENSES-HUB.txt next to sonobus-hub.exe")
+    COMMENT "Copying LICENSES-HUB.txt next to sonobus-rp-hub.exe")
 endif()   # Windows hub
 
 # Auto-sign standalone app bundles after build, when the developer's signing script is present

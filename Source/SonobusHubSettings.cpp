@@ -4,6 +4,7 @@
 
 #include "SonobusHubCompat.h"
 #include "SonobusHubSettings.h"
+#include "SonobusHubRename.h"
 #include <cctype>
 #include "SonobusHubServer.h"
 
@@ -196,7 +197,7 @@ const std::vector<FormSpec>& formSpecs() {
         { 0, "location_city",      "City",                              0, nullptr },
         { 0, "location_region",    "State / Province / Region",         0, nullptr },
         { 0, "stage_country",      "Country (two letters)",             0, nullptr },
-        { 0, "stage_genre",        "Genre",                             2, "Any,Rock/Pop,Jazz/Blues,Funk/Soul/R&B,Country/Folk,Classical/Choral,Electronic,Worship" },
+        { 0, "stage_genre",        "Genre",                             2, stageGenres() },   // the pages ask stageGenreChoices()
         { 0, "stage_description",  "Description",                       0, nullptr },
         { 0, "stage_names",        "Player names in the listing",       2, "Automatic,Show,Hide" },
 
@@ -370,7 +371,7 @@ const char* tipFor(const std::string& key) {
         { "welcome_message",    "Shown in the chat of each player who joins this stage. Several lines and links are fine, up to 2000 characters. Empty = no message." },
         { "max_players",        "The most players this stage takes at once. 0 = no limit. Each player's audio goes to every other player, so the hub's upload grows quickly with the player count." },
         { "forget_players_days", "Previous players not seen for this many days leave the list. 0 = never (the list keeps the last 1000 players). Removed players stay removed." },
-        { "max_channels",       "The most channels one player may send. A stereo pair counts as 2. Extra channels are not passed on. 0 = no limit." },
+        { "max_channels",       "The most channels one player may send. A stereo pair counts as 2. Players see the limit before they join; one who sends more is disconnected and told why. 0 = no limit." },
         { "list_stage",         "Shows this stage at stages.randomplanet.com so players can find it. Its name, genre, description, city and this hub's public address are shown. Player names are sent to the directory; on a locked stage only the directory's operator sees them. Needs the city, and the ports forwarded." },
         { "stage_genre",        "The genre shown in the stage directory." },
         { "stage_description",  "One line shown in the stage directory, up to 160 characters." },
@@ -611,7 +612,7 @@ juce::String toJson(const HubLaunchArgs& a) {
     juce::var root(obj);   // takes ownership (ReferenceCountedObject)
     obj->setProperty("_schema", 1);
     obj->setProperty("_comment", "SonoBus RP hub settings. Precedence: CLI args > launch env (aoo_*) > this file > built-in defaults. "
-                                 "Edit from the hub GUI Settings tab (Save / Save & Restart hub) or by hand; see `sonobus-hub --help`.");
+                                 "Edit from the hub GUI Settings tab (Save / Save & Restart hub) or by hand; see `sonobus-rp-hub --help`.");
     for (auto& b : bindings()) {
         const juce::Identifier id(b.info.key);
         if (std::holds_alternative<std::monostate>(b.member)) { obj->setProperty(id, a.useOpus ? "opus" : "pcm"); continue; }
@@ -757,6 +758,34 @@ void applyStageToHub(SonobusHubServer& hub, const HubLaunchArgs& a) {
 
 const char* stageGenres() { return "Any,Rock/Pop,Jazz/Blues,Funk/Soul/R&B,Country/Folk,Classical/Choral,Electronic,Worship"; }
 
+namespace {
+std::mutex gGenresMutex;
+std::string gDirectoryGenres;   // comma list; empty until the directory has sent one
+}
+
+void setDirectoryGenres(const std::vector<std::string>& genres) {
+    std::string list;
+    int n = 0;
+    for (const auto& g : genres) {
+        const juce::String t = juce::String::fromUTF8(g.c_str()).trim();
+        // The list is kept comma-separated, so a name with a comma cannot be offered.
+        if (t.isEmpty() || t.length() > 40 || t.containsChar(',') || t.containsAnyOf("\"<>") || n >= 64) continue;
+        bool control = false;
+        for (auto c = t.getCharPointer(); !c.isEmpty(); ++c) if (*c < 32) { control = true; break; }
+        if (control) continue;
+        list += (list.empty() ? "" : ",") + t.toStdString();
+        ++n;
+    }
+    if (list.empty()) return;
+    std::lock_guard<std::mutex> l(gGenresMutex);
+    gDirectoryGenres = list;
+}
+
+std::string stageGenreChoices() {
+    std::lock_guard<std::mutex> l(gGenresMutex);
+    return gDirectoryGenres.empty() ? std::string(stageGenres()) : gDirectoryGenres;
+}
+
 bool ensureStageIdentity(HubLaunchArgs& a) {
     if (!a.stageHubId.empty() && a.stageHubKey.size() >= 16) return false;
     if (a.stageHubId.empty()) a.stageHubId = juce::Uuid().toDashedString().toStdString();
@@ -867,10 +896,11 @@ void redirectLogFile(const std::string& path) {
     // `open`-launched apps have no tty, so [HUB-JIT]/[HUB-ABUF]
     // telemetry would vanish without this. Line-buffered so tail -f works.
 #if defined(_WIN32)
-    if (freopen(path.c_str(), "a", stdout)) setvbuf(stdout, NULL, _IOFBF, 1 << 16);   // see hub_start_log_flusher
+    const juce::String wide = juce::String::fromUTF8(path.c_str());   // any folder name, whatever the system's code page
+    if (_wfreopen(wide.toWideCharPointer(), L"a", stdout)) setvbuf(stdout, NULL, _IOFBF, 1 << 16);   // see hub_start_log_flusher
     // Everything the hub prints goes through stdout (see installLineLog). stderr keeps its own buffer for the few
     // direct writers (the audio library's event lines); the flusher writes both out as whole lines.
-    if (freopen(path.c_str(), "a", stderr)) setvbuf(stderr, NULL, _IOFBF, 1 << 16);
+    if (_wfreopen(wide.toWideCharPointer(), L"a", stderr)) setvbuf(stderr, NULL, _IOFBF, 1 << 16);
 #else
     if (freopen(path.c_str(), "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
     if (freopen(path.c_str(), "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
@@ -1007,6 +1037,8 @@ bool relaunchProcess(const std::vector<std::string>& argvIn, std::string& err) {
 // ─── Other stages on this computer ───────────────────────────────────────────
 static thread_local bool tWatchdogStart = false;                  // this start comes from the watchdog, not the operator
 static void noteStageLaunched(const juce::File& file);            // watchdog: just started, not up yet
+static std::atomic<bool> gStagesWithoutWindow{false};
+void startStagesWithoutWindow(bool yes) { gStagesWithoutWindow = yes; }
 static void noteStageStartedByOperator(const juce::File& file);   // watchdog: Start pressed, crash count forgotten
 static bool stageGaveUp(const juce::File& file);                  // watchdog: crashed 3 times, left stopped
 static juce::File otherStagesFile() { return mainDataDir().getChildFile("other_stages.json"); }
@@ -1112,17 +1144,19 @@ static void markStageStarted(const juce::File& file, bool run) {
     if (!err.empty()) std::cout << "[HUB-STAGES] " << err << "\n";
 }
 
-// The process named in a stage's hub.pid, if it is alive and is this app (a reused pid is not).
+// The process named in a stage's hub.pid, if it is alive and is this app (a reused pid is not). A stage started
+// before an update may still run under the program's former name.
 static long livePid(const juce::File& dir) {
     const long pid = dir.getChildFile("hub.pid").loadFileAsString().trim().getLargeIntValue();
     if (pid <= 0) return 0;
     const juce::String self = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFileName();
+    auto isHub = [&self](const juce::String& name) { return name.equalsIgnoreCase(self) || hub_rename::isHubProgram(name.toStdString()); };
 #if defined(_WIN32)
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD) pid);
     if (!h) return 0;
     DWORD code = 0; wchar_t path[1024]; DWORD n = 1024;
     const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
-    const bool same = QueryFullProcessImageNameW(h, 0, path, &n) && juce::File(juce::String(path)).getFileName().equalsIgnoreCase(self);
+    const bool same = QueryFullProcessImageNameW(h, 0, path, &n) && isHub(juce::File(juce::String(path)).getFileName());
     CloseHandle(h);
     return alive && same ? pid : 0;
 #else
@@ -1130,10 +1164,10 @@ static long livePid(const juce::File& dir) {
   #if defined(__APPLE__)
     char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
     if (proc_pidpath((int) pid, path, sizeof(path)) <= 0) return 0;
-    return juce::File(juce::String::fromUTF8(path)).getFileName() == self ? pid : 0;
+    return isHub(juce::File(juce::String::fromUTF8(path)).getFileName()) ? pid : 0;
   #else
     const juce::String exe = juce::File("/proc/" + juce::String(pid) + "/exe").getLinkedTarget().getFileName();
-    return exe == self || exe == self + " (deleted)" ? pid : 0;   // "(deleted)": the program file was replaced by an update
+    return isHub(exe) || exe == self + " (deleted)" ? pid : 0;   // "(deleted)": the program file was replaced by an update
   #endif
 #endif
 }
@@ -1284,6 +1318,7 @@ bool startOtherStage(const juce::File& file, std::string& err) {
 #elif defined(_WIN32)
     const juce::String exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
     juce::String cmd = "\"" + exe + "\" --settings-file \"" + file.getFullPathName() + "\"";
+    if (gStagesWithoutWindow.load()) cmd << " --nogui";   // a window needs a desktop, which a hub without a window may not have
     std::wstring wcmd(cmd.toWideCharPointer());
     std::wstring env;   // without this hub's own settings (hubOwnEnv)
     if (wchar_t* block = GetEnvironmentStringsW()) {

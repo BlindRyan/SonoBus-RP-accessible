@@ -27,7 +27,10 @@ void sbRequestMicrophoneAccess(std::function<void(bool granted)> done);
 // plugin hosted out of process; macOS 14+), 2 = the one running device
 // that matches the host's rate and buffer, 0 = not found. Message thread only.
 // trace: what was looked up and found, for the log.
-int sbProcessInterfaceLatency(double hostRate, int hostBlock, float & inMs, float & outMs, std::string & deviceName, std::string & trace);
+// hostBlock = the size of the host's audio calls, hostMaxBlock = the largest it announced. ioFrames = the I/O buffer
+// the figure counts; ioKnown = false: only the call size is known, the host's buffer may be larger.
+int sbProcessInterfaceLatency(double hostRate, int hostBlock, int hostMaxBlock, float & inMs, float & outMs, std::string & deviceName, std::string & trace,
+                              int & ioFrames, bool & ioKnown);
 // The host application's name ("Logic Pro"), also when the plugin runs in a helper process (AUHostingService).
 std::string sbHostAppName();
 #endif
