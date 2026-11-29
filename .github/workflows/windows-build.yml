@@ -33,7 +33,7 @@ jobs:
           Get-ChildItem (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
 
       - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON
 
       - name: Build the player
         run: cmake --build build --config Release --target SonoBus_Standalone --parallel

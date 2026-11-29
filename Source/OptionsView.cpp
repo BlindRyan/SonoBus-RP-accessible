@@ -545,6 +545,7 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
             mAudioOptionsViewport = std::make_unique<Viewport>();
             mAudioOptionsViewport->setViewedComponent(mAudioDeviceSelector.get(), false);
+            mAudioOptionsViewport->setTitle(TRANS("Audio settings"));
 
 
         }
@@ -557,12 +558,14 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
     mOtherOptionsViewport = std::make_unique<Viewport>();
     mOtherOptionsViewport->setViewedComponent(mOptionsComponent.get(), false);
+    mOtherOptionsViewport->setTitle(TRANS("Options"));
 
     mSettingsTab->addTab(TRANS("OPTIONS"),Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mOtherOptionsViewport.get(), false);
    // mSettingsTab->addTab(TRANS("HELP"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mHelpComponent.get(), false);
 
     mRecordOptionsViewport = std::make_unique<Viewport>();
     mRecordOptionsViewport->setViewedComponent(mRecOptionsComponent.get(), false);
+    mRecordOptionsViewport->setTitle(TRANS("Recording options"));
 
     mSettingsTab->addTab(TRANS("RECORDING"),Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mRecordOptionsViewport.get(), false);
 
@@ -570,12 +573,20 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
     mSettingsTab->setFocusContainerType(FocusContainerType::none);
     mSettingsTab->getTabbedButtonBar().setFocusContainerType(FocusContainerType::none);
-    mSettingsTab->getTabbedButtonBar().setWantsKeyboardFocus(true);
-    mSettingsTab->setWantsKeyboardFocus(true);
+    // The tab buttons themselves take focus; the strip and the tab panel around them
+    // would only be empty stops for a screen reader.
+    mSettingsTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
+    mSettingsTab->setWantsKeyboardFocus(false);
+    mSettingsTab->setTitle(TRANS("Settings"));
+    mSettingsTab->getTabbedButtonBar().setTitle(TRANS("Settings sections"));
+    for (auto * vp : { mAudioOptionsViewport.get(), mOtherOptionsViewport.get(), mRecordOptionsViewport.get() }) {
+        if (vp) vp->setWantsKeyboardFocus(false);   // Tab goes to the settings inside
+    }
     for (int i=0; i < mSettingsTab->getTabbedButtonBar().getNumTabs(); ++i) {
         if (auto tabbut = mSettingsTab->getTabbedButtonBar().getTabButton(i)) {
             tabbut->setRadioGroupId(3);
             tabbut->setWantsKeyboardFocus(true);
+            tabbut->addKeyListener(&SonoAccessibility::spacePressesButton());
         }
         if (auto tabcomp = mSettingsTab->getTabContentComponent(i)) {
             tabcomp->setFocusContainerType(FocusContainerType::focusContainer);

@@ -16,6 +16,14 @@ namespace SonoAccessibility
     */
     void scrollIntoView (Component* comp);
 
+    /** If comp is the text box of a slider or an editable choice (or another editable
+        Label), names the text editor it opens after the control around it. */
+    void nameLabelEditor (Component* comp);
+
+    /** A key listener that makes Space press the button it is added to (JUCE tab buttons
+        only react to Enter). Add it with button.addKeyListener (&spacePressesButton()). */
+    KeyListener& spacePressesButton();
+
     /** A keyboard focus traverser that scrolls the control about to receive focus into
         view before it is focused. Return one of these from createKeyboardFocusTraverser()
         in any keyboard focus container that holds scrolling content.

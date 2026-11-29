@@ -904,6 +904,8 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     mMainContainer = std::make_unique<Component>();
 
     mMainViewport = std::make_unique<Viewport>();
+    mMainViewport->setTitle(TRANS("Players"));
+    mMainViewport->setWantsKeyboardFocus(false);   // Tab goes straight to the controls inside, not to an empty stop
     mMainViewport->setViewedComponent(mMainContainer.get(), false);
 
     mMainContainer->addAndMakeVisible(mPeerContainer.get());
@@ -1489,6 +1491,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 
 #if (JUCE_WINDOWS || JUCE_LINUX)
         mMenuBar = std::make_unique<MenuBarComponent>(menuBarModel.get());
+        mMenuBar->setTitle(TRANS("Menu bar"));
         //mMenuBar->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         mMenuBar->setWantsKeyboardFocus(true);
         addAndMakeVisible(mMenuBar.get());
@@ -1522,6 +1525,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     // Keep whatever has keyboard focus scrolled into view, so screen readers
     // never see the focused control as "offscreen".
     SonoAccessibility::installFocusScroller();
+    setTitle(TRANS("SonoBus RP main window"));
         
     commandManager.commandStatusChanged();
     

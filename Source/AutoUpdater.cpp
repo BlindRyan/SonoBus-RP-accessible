@@ -62,6 +62,14 @@ void LatestVersionCheckerAndUpdater::checkForNewVersion (bool showAlerts)
 {
     // SonoBus RP the check goes to the project's update server (see VersionInfo::fetch), never to upstream.
     if (! JUCEApplicationBase::isStandaloneApp()) return;   // a plugin is updated by its installer, never from inside a host
+   #if SONOBUS_SCREENREADER_TEST_BUILD
+    // Installing the regular SonoBus RP would replace this screen reader test build, so don't offer it.
+    if (showAlerts)
+        AlertWindow::showMessageBoxAsync (AlertWindow::InfoIcon, TRANS("Screen reader test build"),
+            TRANS("This is a test build of SonoBus RP with screen reader changes, so it doesn't update itself. "
+                  "New test builds are at github.com/BlindRyan/sonobus-rp-accessible."));
+    return;
+   #endif
     if (! isThreadRunning())
     {
         showAlertWindows = showAlerts;
@@ -216,6 +224,18 @@ public:
                                                   BinaryData::sonobus_logo_96_pngSize);
         lookAndFeelChanged();
 
+        // Keyboard and screen readers: Tab moves through the buttons and the notes,
+        // and the notes field and buttons say what they are
+        setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+        setWantsKeyboardFocus (false);
+        releaseNotesLabel.setAccessible (false);   // the notes field carries this name
+        releaseNotesEditor.setTitle (TRANS("Release notes"));
+        releaseNotesEditor.setExplicitFocusOrder (4);
+        installButton.setExplicitFocusOrder (1);
+        chooseButton.setExplicitFocusOrder (2);
+        cancelButton.setExplicitFocusOrder (3);
+        for (auto* b : { &installButton, &chooseButton, &cancelButton }) b->setWantsKeyboardFocus (true);
+
         setSize (560, 340);
     }
 
@@ -280,8 +300,24 @@ public:
 
         content->setParentWindow (dialog.get());
         dialog->enterModalState (true, nullptr, true);
+        dialog->setTitle (options.dialogTitle);
+        Component::SafePointer<UpdateDialog> safe (content);
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->focusFirstButton(); });
 
         return dialog;
+    }
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if (key == KeyPress::escapeKey) { exitModalStateWithResult (-1); return true; }
+        return false;
+    }
+
+    // The first button, so the screen reader starts in the window and Enter works
+    void focusFirstButton()
+    {
+        Component* first = installButton.isVisible() ? (Component*) &installButton : (Component*) &chooseButton;
+        first->grabKeyboardFocus();
     }
 
 private:

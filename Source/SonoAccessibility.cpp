@@ -2,6 +2,8 @@
 // Screen reader (JAWS / NVDA / VoiceOver) helpers for SonoBus.
 
 #include "SonoAccessibility.h"
+#include <iostream>
+#include <typeinfo>
 
 #if JUCE_WINDOWS
 // Implemented in SonoAccessibilityWindows.cpp (kept apart so <windows.h> doesn't meet JUCE headers)
@@ -47,9 +49,65 @@ void scrollIntoView (Component* comp)
 }
 
 //==============================================================================
+// The text box inside a slider or an editable choice is a Label that opens a TextEditor
+// when it gets focus. That editor has no name of its own, so give it the name of the
+// control around it ("Out Level value", "Your instrument") before it is focused.
+void nameLabelEditor (Component* comp)
+{
+    auto* label = dynamic_cast<Label*> (comp);
+    if (label == nullptr || label->getProperties().contains ("sonoA11yNamed"))
+        return;
+
+    String name;
+    if (auto* slider = dynamic_cast<Slider*> (label->getParentComponent()))
+        name = (slider->getTitle().isNotEmpty() ? slider->getTitle() : slider->getName()) + " " + TRANS("value");
+    else if (auto* combo = dynamic_cast<ComboBox*> (label->getParentComponent()))
+        name = combo->getTitle().isNotEmpty() ? combo->getTitle() : combo->getName();
+    else
+        name = label->getTitle();
+
+    if (name.trim().isEmpty())
+        return;
+
+    label->getProperties().set ("sonoA11yNamed", true);
+    if (label->getTitle().isEmpty())
+        label->setTitle (name);
+
+    auto previous = label->onEditorShow;
+    Component::SafePointer<Label> safe (label);
+    label->onEditorShow = [safe, name, previous]
+    {
+        if (previous) previous();
+        if (safe != nullptr)
+            if (auto* editor = safe->getCurrentTextEditor())
+                if (editor->getTitle().isEmpty())
+                    editor->setTitle (name);
+    };
+}
+
+KeyListener& spacePressesButton()
+{
+    struct SpaceKey : public KeyListener
+    {
+        bool keyPressed (const KeyPress& key, Component* origin) override
+        {
+            if (key.isKeyCode (KeyPress::spaceKey) && ! key.getModifiers().isAnyModifierKeyDown())
+                if (auto* button = dynamic_cast<Button*> (origin))
+                {
+                    button->triggerClick();
+                    return true;
+                }
+            return false;
+        }
+    };
+    static SpaceKey listener;
+    return listener;
+}
+
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)
 {
     auto* next = KeyboardFocusTraverser::getNextComponent (current);
+    nameLabelEditor (next);
     scrollIntoView (next);
     return next;
 }
@@ -57,6 +115,7 @@ Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current
 Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* current)
 {
     auto* prev = KeyboardFocusTraverser::getPreviousComponent (current);
+    nameLabelEditor (prev);
     scrollIntoView (prev);
     return prev;
 }
@@ -64,6 +123,7 @@ Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* cur
 Component* ScrollingKeyboardFocusTraverser::getDefaultComponent (Component* parentComponent)
 {
     auto* comp = KeyboardFocusTraverser::getDefaultComponent (parentComponent);
+    nameLabelEditor (comp);
     scrollIntoView (comp);
     return comp;
 }
@@ -80,6 +140,26 @@ namespace
         void globalFocusChanged (Component* focused) override
         {
             scrollIntoView (focused);
+
+            // For testing only: SONO_FOCUS_LOG=1 prints what gets keyboard focus and what a
+            // screen reader would call it.
+            static const bool logFocus = SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+            if (logFocus && focused != nullptr)
+            {
+                String spoken, role;
+                if (auto* h = focused->getAccessibilityHandler())
+                {
+                    spoken = h->getTitle();
+                    if (auto* v = h->getValueInterface()) spoken << " = " << v->getCurrentValueAsString();
+                    role = String ((int) h->getRole());
+                }
+                auto* p = focused->getParentComponent();
+                std::cout << "FOCUS role " << role << " [" << spoken << "] " << typeid (*focused).name()
+                          << " in " << (p ? String (typeid (*p).name()) + " '" + p->getTitle() + "' " + p->getName() : String())
+                          << (dynamic_cast<Label*> (p) != nullptr ? " text '" + dynamic_cast<Label*> (p)->getText() + "'" : String())
+                          << (p && p->getParentComponent() ? " < " + String (typeid (*p->getParentComponent()).name()) + " '" + p->getParentComponent()->getTitle() + "'" : String())
+                          << std::endl;
+            }
         }
 
         JUCE_DECLARE_SINGLETON (FocusScroller, false)   // JUCE 7: no _INLINE variant

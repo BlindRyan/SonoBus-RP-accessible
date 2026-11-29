@@ -85,7 +85,8 @@ bool SonoChoiceButton::keyPressed (const KeyPress& key)
     if (!items.isEmpty()) {
         const auto mods = key.getModifiers();
 
-        if ((key.isKeyCode(KeyPress::downKey) && mods.isAltDown()) || key.isKeyCode(KeyPress::F4Key)) {
+        if ((key.isKeyCode(KeyPress::downKey) && mods.isAltDown()) || key.isKeyCode(KeyPress::F4Key)
+            || (key.isKeyCode(KeyPress::spaceKey) && !mods.isAnyModifierKeyDown())) {
             showPopup();
             return true;
         }
