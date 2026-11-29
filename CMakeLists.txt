@@ -304,6 +304,8 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
         Source/ChannelGroupsView.cpp
         Source/ChannelGroupsView.h
         Source/ChatView.cpp
+        Source/ScreenReaderAnnouncer.cpp
+        Source/ScreenReaderWindows.cpp
         Source/ChatView.h
         Source/CompressorView.h
         Source/ConnectView.cpp
@@ -348,6 +350,9 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
         Source/SonoCallOutBox.h
         Source/SonoChoiceButton.cpp
         Source/SonoChoiceButton.h
+        Source/SonoAccessibility.cpp
+        Source/SonoAccessibilityWindows.cpp
+        Source/SonoAccessibility.h
         Source/SonoDrawableButton.cpp
         Source/SonoDrawableButton.h
         Source/SonoLookAndFeel.cpp

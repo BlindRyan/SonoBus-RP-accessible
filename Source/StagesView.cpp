@@ -4,6 +4,7 @@
 #include "SonoLookAndFeel.h"
 #include "SbLatencyColours.h"
 #include "SbTextFit.h"
+#include "ScreenReaderAnnouncer.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -364,6 +365,42 @@ private:
 
 //==============================================================================
 // One stage = one row. A click selects it, a double-click connects. Opening it shows who is playing.
+// What a screen reader says for one player in a stage: "Alice, guitar"
+static juce::String spokenPlayer(const StagesView::Stage& s, int i)
+{
+    juce::String t = s.players[i];
+    if (i < s.instruments.size() && s.instruments[i].isNotEmpty()) t << ", " << s.instruments[i];
+    if (i < s.playerPing.size() && s.playerPing[i] >= 0) t << ", " << TRANS("ping") << " " << juce::String(s.playerPing[i]) << " " << TRANS("milliseconds");
+    return t;
+}
+
+// What a screen reader says for a stage row: everything shown on the row, and who is playing
+static juce::String spokenStage(const StagesView::Stage& s, bool here)
+{
+    juce::StringArray parts;
+    parts.add(s.name);
+    if (here) parts.add(TRANS("you are here"));
+    if (s.locked) parts.add(TRANS("locked"));
+    if (s.test) parts.add(TRANS("test stage"));
+    if (s.maxPlayers > 0) parts.add(juce::String(s.count) + " " + TRANS("of") + " " + juce::String(s.maxPlayers) + " " + TRANS("players"));
+    else parts.add(juce::String(s.count) + " " + (s.count == 1 ? TRANS("player") : TRANS("players")));
+    if (s.maxPlayers > 0 && s.count >= s.maxPlayers) parts.add(TRANS("full"));
+    if (s.pingMs >= 0.0f) parts.add(TRANS("ping") + " " + juce::String(juce::roundToInt(s.pingMs)) + " " + TRANS("milliseconds"));
+    else if (s.pingMs > -1.5f) parts.add(TRANS("no answer to ping"));
+    if (s.city.isNotEmpty()) parts.add(s.city);
+    if (s.country.isNotEmpty()) parts.add(s.country);
+    if (s.genre.isNotEmpty()) parts.add(s.genre);
+    if (s.about.isNotEmpty()) parts.add(s.about);
+    juce::String t = parts.joinIntoString(", ") + ".";
+    if (s.players.size() > 0) {
+        juce::StringArray who;
+        for (int i = 0; i < s.players.size(); ++i) who.add(spokenPlayer(s, i));
+        t << " " << TRANS("Players:") << " " << who.joinIntoString("; ") << ".";
+    }
+    if (s.older) t << " " << TRANS("Older version") << ".";
+    return t;
+}
+
 class StagesView::StageItem : public juce::TreeViewItem
 {
 public:
@@ -372,6 +409,8 @@ public:
     bool mightContainSubItems() override { return true; }
     int getItemHeight() const override { return kRowHeight; }
     juce::String getUniqueName() const override { return stage.id; }
+    // Without this, a screen reader reads the hover text or the stage's id
+    juce::String getAccessibilityName() override { return spokenStage(stage, owner.isHere(stage)); }
     void paintHorizontalConnectingLine(juce::Graphics&, const juce::Line<float>&) override {}
     void paintVerticalConnectingLine(juce::Graphics&, const juce::Line<float>&) override {}
 
@@ -496,6 +535,9 @@ public:
         if (selected) owner.mSelectedId = stage.id;
         else if (owner.mSelectedId == stage.id) owner.mSelectedId.clear();
         owner.updateConnect();
+        // JAWS doesn't read tree selection changes, so speak the stage arrowed to
+        if (selected && owner.mTree.hasKeyboardFocus(true))
+            ScreenReaderAnnouncer::announceSelectedItem(getAccessibilityName());
     }
 
     const Stage& getStage() const { return stage; }
@@ -515,6 +557,7 @@ public:
     void setShowsOpen(bool o) {
         open = o;
         setTooltip(o ? TRANS("Collapse all") : TRANS("Expand all"));
+        setTitle(o ? TRANS("Collapse all stages") : TRANS("Expand all stages"));
         repaint();
     }
 
@@ -544,6 +587,11 @@ public:
     bool mightContainSubItems() override { return false; }
     bool canBeSelected() const override { return false; }
     juce::String getUniqueName() const override { return stage.id + "/" + juce::String((int) kind) + "/" + juce::String(index); }
+    juce::String getAccessibilityName() override {
+        if (kind == player && index >= 0 && index < stage.players.size()) return spokenPlayer(stage, index);
+        if (kind == header) return TRANS("Players");
+        return text;
+    }
     void paintHorizontalConnectingLine(juce::Graphics&, const juce::Line<float>&) override {}
     void paintVerticalConnectingLine(juce::Graphics&, const juce::Line<float>&) override {}
     int getItemHeight() const override {
@@ -706,11 +754,15 @@ StagesView::StagesView()
     setOpaque(true);
 
     mSearch.setTextToShowWhenEmpty(TRANS("Search name, city, player"), juce::Colour(0x66ffffff));
+    mSearch.setTitle(TRANS("Search stages"));
+    mSearch.setDescription(TRANS("Search by stage name, city or player"));
     mSearch.setFont(juce::Font(14.0f * fontScale()));
     mSearch.onTextChange = [this] { touched(); rebuild(); };
     addAndMakeVisible(mSearch);
 
+    mGenre.setTitle(TRANS("Genre"));
     mGenre.onChange = [this] { updateChoiceTips(); rebuild(); };
+    mCountry.setTitle(TRANS("Country"));
     mCountry.onChange = [this] { updateChoiceTips(); rebuild(); };
     fillChoice(mGenre, TRANS("All genres"), {});
     fillChoice(mCountry, TRANS("All countries"), {});
@@ -720,6 +772,7 @@ StagesView::StagesView()
     mKind.addItem(TRANS("Real only"), 2);
     mKind.addItem(TRANS("Test only"), 3);
     mKind.setSelectedItemIndex(0, juce::dontSendNotification);
+    mKind.setTitle(TRANS("Kind of stages"));
     mKind.onChange = [this] { updateChoiceTips(); rebuild(); };
     addChildComponent(mKind);   // shown only while the directory sends test stages
 
@@ -794,6 +847,16 @@ StagesView::StagesView()
     mRoot = std::make_unique<RootItem>();
     mTree.setRootItem(mRoot.get());
     mTree.setRootItemVisible(false);
+    mTree.setTitle(TRANS("Stages"));
+    mTree.setDescription(TRANS("Up and Down Arrow move through the stages. Right Arrow shows who is playing, Left Arrow hides it. Enter joins the stage."));
+    mTreeKeys.onKey = [this](const juce::KeyPress& k) {
+        if (k.isKeyCode(juce::KeyPress::returnKey) && ! k.getModifiers().isAnyModifierKeyDown() && mSelectedId.isNotEmpty()) {
+            connectSelected();
+            return true;
+        }
+        return false;
+    };
+    mTree.addKeyListener(&mTreeKeys);
     addAndMakeVisible(mTree);
 
     addMouseListener(this, true);   // any use of the list counts as a touch
@@ -811,6 +874,7 @@ StagesView::~StagesView()
     mWorker->shutdown();
     cancelPendingUpdate();
     mHeader.removeListener(this);
+    mTree.removeKeyListener(&mTreeKeys);
     mTree.setRootItem(nullptr);
 }
 

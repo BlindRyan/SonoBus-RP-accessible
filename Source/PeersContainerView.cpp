@@ -2,6 +2,7 @@
 // Copyright (C) 2020 Jesse Chappell
 // Modifications Copyright (C) 2026 Jason Buecker (Random Planet)
 
+#include "SonoAccessibility.h"
 #include "PeersContainerView.h"
 #include "SbLatencyColours.h"
 #include "SbRateFormat.h"   // Bits everywhere, one rule with the hub
@@ -378,6 +379,7 @@ PeersContainerView::PeersContainerView(SonobusAudioProcessor& proc)
     mUnifiedOptionsContainer->addAndMakeVisible(mUnifiedBufferTimeSlider.get());
 
     mUnifiedAutosizeButton = std::make_unique<SonoChoiceButton>();
+    mUnifiedAutosizeButton->setTitle(TRANS("Jitter buffer mode for all players"));
     mUnifiedAutosizeButton->addChoiceListener(this);
 #if SONOBUSPLUS_BUILD
     // Two choices. In hub mode every automatic mode runs the same adaptive receive buffer, so "Auto" is the hosted
@@ -553,6 +555,9 @@ void PeersContainerView::resized()
 
 void PeersContainerView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
+    // pop tips are visual only; also speak them for screen reader users
+    SonoAccessibility::announce(message);
+
     popTip.reset(new BubbleMessageComponent());
     popTip->setAllowedPlacement(BubbleComponent::above);
     
@@ -607,6 +612,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     PeerViewInfo * pvf = new PeerViewInfo();
 
     pvf->addrLabel = std::make_unique<TextEditor>("addr");
+    pvf->addrLabel->setTitle(TRANS("Player address"));
     pvf->addrLabel->setJustification(Justification::centred);
     pvf->addrLabel->setColour(TextEditor::textColourId, dimTextColor);
     pvf->addrLabel->setColour(TextEditor::backgroundColourId, Colours::transparentBlack);
@@ -676,6 +682,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     pvf->bufferTimeSlider->addListener(this);
 
     pvf->autosizeButton = std::make_unique<SonoChoiceButton>();
+    pvf->autosizeButton->setTitle(TRANS("Jitter buffer mode"));
     pvf->autosizeButton->addChoiceListener(this);
     pvf->autosizeButton->addItem(TRANS("Manual"), SonobusAudioProcessor::AutoNetBufferModeOff);
     pvf->autosizeButton->addItem(TRANS("Auto Up"), SonobusAudioProcessor::AutoNetBufferModeAutoIncreaseOnly);

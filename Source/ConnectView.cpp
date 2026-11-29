@@ -2,6 +2,7 @@
 // Copyright (C) 2021 Jesse Chappell
 // Modifications Copyright (C) 2026 Jason Buecker (Random Planet)
 
+#include "SonoAccessibility.h"
 #include "SbChooserCombo.h"
 #include "ConnectView.h"
 #include "StagesView.h"
@@ -258,7 +259,7 @@ publicGroupsListModel(this)
     mServerHostEditor->setTextToShowWhenEmpty("stage.example.com:12999", Colour(0x44ffffff));
 
     mServerUsernameEditor = std::make_unique<TextEditor>("srvaddredit");
-    mServerUsernameEditor->setTitle(TRANS("Your Displayed Name:"));
+    mServerUsernameEditor->setTitle(TRANS("Your Displayed Name"));
     mServerUsernameEditor->setFont(Font(16 * SonoLookAndFeel::getFontScale()));
     mServerUsernameEditor->setText(processor.getShownUsername(), false);
     configEditor(mServerUsernameEditor.get());
@@ -268,9 +269,11 @@ publicGroupsListModel(this)
     configServerLabel(mServerInstrumentStaticLabel.get());
     mServerInstrumentStaticLabel->setMinimumHorizontalScale(1.0f);
     mServerInstrumentCombo = std::make_unique<SbChooserCombo>("instrument");
+    mServerInstrumentCombo->setTitle(TRANS("Instrument"));
     mServerInstrumentCombo->setEditableText(true);   // the list is a help; anything can be typed
     mServerInstrumentCombo->addItemList(instrumentChoices(), 1);
     mServerInstrumentCombo->setTextWhenNothingSelected(TRANS("choose or type"));
+    mServerUserStaticLabel->setAccessible(false); // the text field next to it carries this name
     mServerInstrumentCombo->setTooltip(TRANS("Shown to other players, for example in the stage list"));
     mServerInstrumentHelpLabel = std::make_unique<Label>("instrumenthelp", TRANS("Pick one from the list, or type your own."));
     mServerInstrumentHelpLabel->setFont(13);
@@ -298,6 +301,7 @@ publicGroupsListModel(this)
 
     mServerUserPasswordEditor = std::make_unique<TextEditor>("userpass"); // 0x25cf
     mServerUserPasswordEditor->setFont(Font(14 * SonoLookAndFeel::getFontScale()));
+    mServerUserPasswordEditor->setTitle(TRANS("Password"));
     mServerUserPasswordEditor->setTextToShowWhenEmpty(TRANS("optional"), Colour(0x44ffffff));
     configEditor(mServerUserPasswordEditor.get());
 
@@ -311,22 +315,27 @@ publicGroupsListModel(this)
 
     mServerGroupStaticLabel = std::make_unique<Label>("servergroupst", TRANS("Stage Name:"));
     configServerLabel(mServerGroupStaticLabel.get());
+    mServerGroupStaticLabel->setAccessible(false); // the text field next to it carries this name
     mServerGroupStaticLabel->setMinimumHorizontalScale(1.0f);
 
     mServerGroupPassStaticLabel = std::make_unique<Label>("servergrouppassst", TRANS("Password:"));
     configServerLabel(mServerGroupPassStaticLabel.get());
+    mServerGroupPassStaticLabel->setAccessible(false); // the text field next to it carries this name
 
     mServerHostStaticLabel = std::make_unique<Label>("serverhostst", TRANS("Hub Server:"));
     configServerLabel(mServerHostStaticLabel.get());
+    mServerHostStaticLabel->setAccessible(false); // the text field next to it carries this name
 
     mNetworkModeStaticLabel = std::make_unique<Label>("netmodest", TRANS("Audio Routing:"));
     configServerLabel(mNetworkModeStaticLabel.get());
+    mNetworkModeStaticLabel->setAccessible(false); // the choice next to it carries this name
 
     mNetworkModeCombo = std::make_unique<ComboBox>("netmodecombo");
     mNetworkModeCombo->addItem(TRANS("Peer-to-peer (classic SonoBus)"), 1);
     mNetworkModeCombo->addItem(TRANS("Hosted Mix (SonoBus RP)"), 2);
     mNetworkModeCombo->setTooltip(TRANS("Choose networking model. Hosted Mix is beta scaffolding for centralized server mixing."));
     mNetworkModeCombo->setWantsKeyboardFocus(true);
+    mNetworkModeCombo->setTitle(TRANS("Audio Routing"));
     mNetworkModeCombo->onChange = [this]() {
         const auto mode = (mNetworkModeCombo->getSelectedId() == 2)
             ? SonobusAudioProcessor::NetworkTopologyHostedMix
@@ -336,7 +345,8 @@ publicGroupsListModel(this)
     };
 
     mServerGroupEditor = std::make_unique<TextEditor>("groupedit");
-    mServerGroupEditor->setTitle(TRANS("Stage Name:"));
+    mServerGroupEditor->setTitle(TRANS("Stage Name"));
+    mServerGroupEditor->setDescription(TRANS("Name of the stage to create or join. Everyone who uses the same stage name and hub server plays together."));
     mServerGroupEditor->setFont(Font(16 * SonoLookAndFeel::getFontScale()));
     mServerGroupEditor->setText(!currConnectionInfo.groupIsPublic ? currConnectionInfo.groupName : "", false);
     configEditor(mServerGroupEditor.get());
@@ -373,6 +383,7 @@ publicGroupsListModel(this)
     mServerPasteButton->setTooltip(TRANS("Paste connection information from the clipboard"));
 
     mServerShareButton = std::make_unique<SonoDrawableButton>("share", DrawableButton::ButtonStyle::ImageFitted);
+    mServerShareButton->setTitle(TRANS("Copy connection information"));
     std::unique_ptr<Drawable> shareimg(Drawable::createFromImageData(BinaryData::copy_icon_svg, BinaryData::copy_icon_svgSize));
     mServerShareButton->setImages(shareimg.get());
     mServerShareButton->addListener(this);
@@ -415,11 +426,12 @@ publicGroupsListModel(this)
     mClearRecentsButton->addListener(this);
     mClearRecentsButton->setTextJustification(Justification::centred);
 
-    mRecentsListBox = std::make_unique<ListBox>("recentslist");
+    mRecentsListBox = std::make_unique<SonoAccessibility::SpeakingListBox>("recentslist", TRANS("No recent groups"));
     mRecentsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
     mRecentsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
     mRecentsListBox->setColour (ListBox::textColourId, Colours::whitesmoke.withAlpha(0.8f));
-    mRecentsListBox->setTitle(TRANS("Recents List"));
+    mRecentsListBox->setTitle(TRANS("Recent Groups"));
+    mRecentsListBox->setDescription(TRANS("Use the arrow keys to move through the groups, Enter to connect, and Delete to remove one"));
     mRecentsListBox->setOutlineThickness (1);
 #if JUCE_IOS || JUCE_ANDROID
     mRecentsListBox->getViewport()->setScrollOnDragEnabled(true);
@@ -432,11 +444,12 @@ publicGroupsListModel(this)
     mRecentsListBox->setRowClickedOnMouseDown(false);
 
 
-    mPublicGroupsListBox = std::make_unique<ListBox>("publicgroupslist");
+    mPublicGroupsListBox = std::make_unique<SonoAccessibility::SpeakingListBox>("publicgroupslist", TRANS("No active public groups right now. Use Create Group to start one."));
     mPublicGroupsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
     mPublicGroupsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
     mPublicGroupsListBox->setColour (ListBox::textColourId, Colours::whitesmoke.withAlpha(0.8f));
-    mPublicGroupsListBox->setTitle(TRANS("Public Groups List"));
+    mPublicGroupsListBox->setTitle(TRANS("Active Public Groups"));
+    mPublicGroupsListBox->setDescription(TRANS("Use the arrow keys to move through the groups, and Enter to join one"));
     mPublicGroupsListBox->setOutlineThickness (1);
 #if JUCE_IOS || JUCE_ANDROID
     mPublicGroupsListBox->getViewport()->setScrollOnDragEnabled(true);
@@ -450,16 +463,18 @@ publicGroupsListModel(this)
 
 
     mPublicServerHostEditor = std::make_unique<TextEditor>("pubsrvaddredit");
-    mPublicServerHostEditor->setTitle(TRANS("Connection Server:"));
+    mPublicServerHostEditor->setTitle(TRANS("Connection Server"));
     mPublicServerHostEditor->setFont(Font(14 * SonoLookAndFeel::getFontScale()));
     configEditor(mPublicServerHostEditor.get());
     mPublicServerHostEditor->setTooltip(servaudioinfo);
 
     mPublicServerHostStaticLabel = std::make_unique<Label>("pubaddrst", TRANS("Connection Server:"));
     configServerLabel(mPublicServerHostStaticLabel.get());
+    mPublicServerHostStaticLabel->setAccessible(false); // the text field next to it carries this name
 
     mPublicServerUserStaticLabel = std::make_unique<Label>("pubuserst", TRANS("Your Displayed Name:"));
     configServerLabel(mPublicServerUserStaticLabel.get());
+    mPublicServerUserStaticLabel->setAccessible(false); // the text field next to it carries this name
     mPublicServerUserStaticLabel->setMinimumHorizontalScale(1.0f);
 
     mPublicServerStatusInfoLabel = std::make_unique<Label>("pubsrvinfo", "");
@@ -467,7 +482,7 @@ publicGroupsListModel(this)
     mPublicServerStatusInfoLabel->setJustificationType(Justification::centredLeft);
 
     mPublicServerUsernameEditor = std::make_unique<TextEditor>("pubsrvaddredit");
-    mPublicServerUsernameEditor->setTitle(TRANS("Your Displayed Name:"));
+    mPublicServerUsernameEditor->setTitle(TRANS("Your Displayed Name"));
     mPublicServerUsernameEditor->setFont(Font(16 * SonoLookAndFeel::getFontScale()));
     mPublicServerUsernameEditor->setText(processor.getCurrentUsername(), false);
     configEditor(mPublicServerUsernameEditor.get());
@@ -590,6 +605,11 @@ publicGroupsListModel(this)
 }
 
 ConnectView::~ConnectView() {}
+
+std::unique_ptr<ComponentTraverser> ConnectView::createKeyboardFocusTraverser()
+{
+    return std::make_unique<SonoAccessibility::ScrollingKeyboardFocusTraverser>();
+}
 
 juce::Rectangle<int> ConnectView::getMinimumContentBounds() const {
     int defWidth = 200;
@@ -1444,11 +1464,13 @@ void ConnectView::textEditorReturnKeyPressed (TextEditor& ed)
 
     if (isVisible() && mServerConnectButton->isShowing()) {
         //mServerConnectButton->setWantsKeyboardFocus(true);
+        SonoAccessibility::scrollIntoView(mServerConnectButton.get());
         mServerConnectButton->grabKeyboardFocus();
         //mServerConnectButton->setWantsKeyboardFocus(false);
     }
     else if (isVisible() && mPublicServerAddGroupButton->isShowing()) {
         //mServerConnectButton->setWantsKeyboardFocus(true);
+        SonoAccessibility::scrollIntoView(mPublicServerAddGroupButton.get());
         mPublicServerAddGroupButton->grabKeyboardFocus();
         //mServerConnectButton->setWantsKeyboardFocus(false);
     }
@@ -1464,6 +1486,7 @@ void ConnectView::textEditorEscapeKeyPressed (TextEditor& ed)
     DBG("escape pressed");
     if (isVisible()) {
         //mServerConnectButton->setWantsKeyboardFocus(true);
+        SonoAccessibility::scrollIntoView(mServerConnectButton.get());
         mServerConnectButton->grabKeyboardFocus();
         //mServerConnectButton->setWantsKeyboardFocus(false);
     }
@@ -2816,6 +2839,9 @@ void ConnectView::updateServerFieldsFromConnectionInfo()
 
 void ConnectView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
+    // pop tips are visual only; also speak them for screen reader users
+    SonoAccessibility::announce(message);
+
     popTip.reset(new BubbleMessageComponent());
     popTip->setAllowedPlacement(BubbleComponent::above);
     
@@ -2886,8 +2912,21 @@ int ConnectView::RecentsListModel::getNumRows()
 
 String ConnectView::RecentsListModel::getNameForRow (int rowNumber)
 {
-    if (rowNumber < recents.size()) {
-        return recents.getReference(rowNumber).groupName;
+    if (isPositiveAndBelow(rowNumber, recents.size())) {
+        const auto & info = recents.getReference(rowNumber);
+        String text = info.groupName;
+        text << ", " << (info.groupIsPublic ? TRANS("public") : TRANS("private"));
+        if (info.groupPassword.isNotEmpty()) {
+            text << ", " << TRANS("password protected");
+        }
+        if (info.userName.isNotEmpty()) {
+            text << ", " << TRANS("as") << " " << info.userName;
+        }
+        if (info.serverHost != DEFAULT_SERVER_HOST) {
+            text << ", " << TRANS("on server") << " " << info.serverHost;
+        }
+        text << ", " << Time(info.timestamp).toString(true, true, false);
+        return text;
     }
     return ListBoxModel::getNameForRow(rowNumber);
 }
@@ -3104,8 +3143,14 @@ void ConnectView::PublicGroupsListModel::paintListBoxItem (int rowNumber, Graphi
 
 String ConnectView::PublicGroupsListModel::getNameForRow (int rowNumber)
 {
-    if (rowNumber < groups.size()) {
-        return groups.getReference(rowNumber).groupName;
+    if (isPositiveAndBelow(rowNumber, groups.size())) {
+        const auto & info = groups.getReference(rowNumber);
+        String text = info.groupName;
+        text << ", " << info.activeCount << (info.activeCount == 1 ? TRANS(" active user") : TRANS(" active users"));
+        if (parent->processor.isConnectedToServer() && info.groupName == parent->processor.getCurrentJoinedGroup()) {
+            text << ", " << TRANS("joined");
+        }
+        return text;
     }
     return ListBoxModel::getNameForRow(rowNumber);
 }
