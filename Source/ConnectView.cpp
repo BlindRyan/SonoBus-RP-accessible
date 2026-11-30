@@ -588,8 +588,6 @@ publicGroupsListModel(this)
     // empty stops for a screen reader.
     mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
     mConnectTab->setWantsKeyboardFocus(false);
-    mConnectTab->setTitle(TRANS("Connect"));
-    mConnectTab->getTabbedButtonBar().setTitle(TRANS("Ways to connect"));
     for (int i=0; i < mConnectTab->getTabbedButtonBar().getNumTabs(); ++i) {
         if (auto tabbut = mConnectTab->getTabbedButtonBar().getTabButton(i)) {
             tabbut->setWantsKeyboardFocus(true);

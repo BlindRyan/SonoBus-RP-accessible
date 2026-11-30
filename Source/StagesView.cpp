@@ -794,6 +794,9 @@ StagesView::StagesView()
     mStatus.setJustificationType(juce::Justification::centredRight);
     mStatus.setFont(juce::Font(13.0f * fontScale()));
     mStatus.setColour(juce::Label::textColourId, kDim);
+    // Screen readers get the count from the Stages list's name instead: as a label here,
+    // JAWS read it as the name of the whole view with every Tab ("17 stages").
+    mStatus.setAccessible(false);
     addAndMakeVisible(mStatus);
 
     mBar.onConnect = [this] { connectSelected(); };
@@ -1317,25 +1320,33 @@ void StagesView::updateStatus()
 {
     juce::String t;
     juce::Colour c = kDim;
+    juce::String spoken;   // the same, without the ever-changing "updated 3 s ago"
     if (mNote.isNotEmpty() && juce::Time::getMillisecondCounter() < mNoteUntil) {
         t = mNote;
         c = kWarn;
     } else if (! mEverReached) {
         t = mAttempts > 0 ? TRANS("The stage directory cannot be reached.") : TRANS("Loading the stage list");
         if (mAttempts > 0) c = kWarn;
+        spoken = t;
     } else {
         const int total = (int) mStages.size();
         t = (mShown < total ? juce::String(mShown) + " " + TRANS("of") + " " + juce::String(total) : juce::String(total)) + " " + TRANS("stages")
           + dot() + juce::String(mShownPlayers) + " " + TRANS("players");
+        spoken = t;
         if (mReached) {
             const juce::int64 age = juce::jmax((juce::int64) 0, (juce::Time::currentTimeMillis() - mFetchedAt) / 1000);
             t += dot() + TRANS("updated") + " " + juce::String(age) + " s " + TRANS("ago");
             if (mIdle) t += dot() + TRANS("resting");
         } else {
             t += dot() + TRANS("the directory cannot be reached");
+            spoken = t;
             c = kWarn;
         }
     }
+    // the count is part of the list's name, heard once when Tab reaches the list
+    const juce::String listName = TRANS("Stages") + (spoken.isNotEmpty() ? ", " + spoken.replace(dot(), ", ") : juce::String());
+    // (not while you're on the list, or a screen reader may read it again at each refresh)
+    if (mTree.getTitle() != listName && ! mTree.hasKeyboardFocus(true)) mTree.setTitle(listName);
     mStatus.setColour(juce::Label::textColourId, c);
     mStatus.setText(t, juce::dontSendNotification);
 }

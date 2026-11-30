@@ -577,8 +577,6 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     // would only be empty stops for a screen reader.
     mSettingsTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
     mSettingsTab->setWantsKeyboardFocus(false);
-    mSettingsTab->setTitle(TRANS("Settings"));
-    mSettingsTab->getTabbedButtonBar().setTitle(TRANS("Settings sections"));
     for (auto * vp : { mAudioOptionsViewport.get(), mOtherOptionsViewport.get(), mRecordOptionsViewport.get() }) {
         if (vp) vp->setWantsKeyboardFocus(false);   // Tab goes to the settings inside
     }
