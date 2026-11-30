@@ -2948,7 +2948,26 @@ bool Component::isAccessible() const noexcept
 
 std::unique_ptr<AccessibilityHandler> Component::createAccessibilityHandler()
 {
-    return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::unspecified);
+    // SonoBus RP: a plain component with no name or description that can't take keyboard
+    // focus is only a layout box. Screen readers skip it (its children stay reachable);
+    // otherwise JAWS names it from the text inside ("Connect Bass") and reads that at every Tab.
+    struct PlainComponentHandler : public AccessibilityHandler
+    {
+        explicit PlainComponentHandler (Component& c) : AccessibilityHandler (c, AccessibilityRole::unspecified) {}
+
+        AccessibleState getCurrentState() const override
+        {
+            auto state = AccessibilityHandler::getCurrentState();
+            auto& c = getComponent();
+
+            if (c.getTitle().isEmpty() && c.getDescription().isEmpty() && ! c.getWantsKeyboardFocus())
+                state = state.withIgnored();
+
+            return state;
+        }
+    };
+
+    return std::make_unique<PlainComponentHandler> (*this);
 }
 
 std::unique_ptr<AccessibilityHandler> Component::createIgnoredAccessibilityHandler (Component& comp)
