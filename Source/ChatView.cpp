@@ -270,9 +270,10 @@ ChatView::ChatView(SonobusAudioProcessor& proc, AooServerConnectionInfo & connec
     mSendButton->setTitle(TRANS("Send Message"));
     mSendButton->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
     mSendButton->setAlpha(0.6f);
-    mSendButton->setWantsKeyboardFocus(false);
+    mSendButton->setWantsKeyboardFocus(true);   // Tab reaches it after the message box (Enter in the box sends too)
     mSendButton->onClick = [this]() {
         commitChatMessage();
+        mChatSendTextEditor->grabKeyboardFocus();   // ready for the next message
     };
 
     mMenuButton = std::make_unique<SonoDrawableButton>("menu", DrawableButton::ButtonStyle::ImageFitted);
