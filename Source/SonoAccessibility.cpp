@@ -153,6 +153,13 @@ namespace
                     if (auto* v = h->getValueInterface()) spoken << " = " << v->getCurrentValueAsString();
                     role = String ((int) h->getRole());
                 }
+                // the surrounding boxes a screen reader still sees, and their names
+                String context;
+                for (auto* a = focused->getParentComponent(); a != nullptr; a = a->getParentComponent())
+                    if (auto* ah = a->getAccessibilityHandler())
+                        if (! ah->isIgnored())
+                            context << " < " << String ((int) ah->getRole()) << "'" << ah->getTitle() << "'";
+                std::cout << "CONTEXT [" << spoken << "]" << context << std::endl;
                 auto* p = focused->getParentComponent();
                 std::cout << "FOCUS role " << role << " [" << spoken << "] " << typeid (*focused).name()
                           << " in " << (p ? String (typeid (*p).name()) + " '" + p->getTitle() + "' " + p->getName() : String())
