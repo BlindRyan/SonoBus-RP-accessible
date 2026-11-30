@@ -6429,8 +6429,8 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
             info.addDefaultKeypress ('-', ModifierKeys::commandModifier);
             break;
         case SonobusCommands::ChatToggle:
-            info.setInfo (TRANS("Show/Hide Chat"),
-                          TRANS("Show or hide chat area"),
+            info.setInfo (TRANS("Focus Chat Messages"),
+                          TRANS("Open chat if not visible and focus the message display area"),
                           TRANS("Popup"), 0);
             info.setActive(true);
             if (useKeybindings) {
@@ -6607,6 +6607,24 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
                 info.addDefaultKeypress ('s', ModifierKeys::commandModifier | ModifierKeys::altModifier);
             }
             break;
+        case SonobusCommands::FocusChatInput:
+            info.setInfo (TRANS("Focus Chat Input"),
+                          TRANS("Open chat if not visible and focus the message input"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('y', ModifierKeys::commandModifier | ModifierKeys::altModifier);
+            }
+            break;
+        case SonobusCommands::HideChatView:
+            info.setInfo (TRANS("Hide Chat"),
+                          TRANS("Hide the chat panel"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('y', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+            }
+            break;
         case SonobusCommands::ToggleChatAnnouncements:
             info.setInfo (TRANS("Toggle Chat Announcements"),
                           TRANS("Turn screen reader announcements of new chat messages on or off"),
@@ -6678,6 +6696,8 @@ void SonobusAudioProcessorEditor::getAllCommands (Array<CommandID>& cmds) {
     cmds.add(SonobusCommands::SuggestNewGroup);
 
     cmds.add(SonobusCommands::ToggleChatAnnouncements);
+    cmds.add(SonobusCommands::FocusChatInput);
+    cmds.add(SonobusCommands::HideChatView);
     for (int i = SonobusCommands::ReadChatMessage1; i <= SonobusCommands::ReadChatMessage9; ++i) {
         cmds.add(i);
     }
@@ -6788,8 +6808,29 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
 
             break;
         case SonobusCommands::ChatToggle:
-            showChatPanel(!mChatView->isVisible());
-            resized();
+            if (mChatView) {
+                if (!mChatView->isVisible()) {
+                    showChatPanel(true);
+                    resized();
+                }
+                mChatView->setFocusToMessageDisplay();
+            }
+            break;
+        case SonobusCommands::FocusChatInput:
+            if (mChatView) {
+                if (!mChatView->isVisible()) {
+                    showChatPanel(true);
+                    resized();
+                }
+                mChatView->setFocusToChat();
+            }
+            break;
+        case SonobusCommands::HideChatView:
+            if (mChatView && mChatView->isVisible()) {
+                showChatPanel(false);
+                resized();
+                ScreenReaderAnnouncer::announce(this, TRANS("Chat hidden"), true);
+            }
             break;
         case SonobusCommands::SoundboardToggle:
             showSoundboardPanel(!mSoundboardView->isVisible());
@@ -6983,6 +7024,8 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             break;
         case MenuViewIndex:
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ChatToggle);
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::FocusChatInput);
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::HideChatView);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::SoundboardToggle);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleFullInfoView);
             if (JUCEApplicationBase::isStandaloneApp()) {

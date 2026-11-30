@@ -53,7 +53,9 @@ public:
         ReadChatMessage6,
         ReadChatMessage7,
         ReadChatMessage8,
-        ReadChatMessage9
+        ReadChatMessage9,
+        FocusChatInput,   // Ctrl+Alt+Y
+        HideChatView      // Ctrl+Shift+Y
     };
     
 };
