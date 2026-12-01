@@ -865,15 +865,16 @@ StagesView::StagesView()
     };
     mTree.addKeyListener(&mTreeKeys);
     addAndMakeVisible(mTree);
-    mTree.setWantsKeyboardFocus(false);                  // the lists are no Tab stops: no ring around a whole list
+    // The list is a Tab stop (a screen reader has no other way to reach the stages); the focus ring skips it.
+    mTree.setWantsKeyboardFocus(true);
     mTree.getViewport()->setWantsKeyboardFocus(false);
 
-    // Tab order: search and filters, then the name / instrument / Connect row.
+    // Tab order: search and filters, the stages list, then the name / instrument / Connect row.
     {
         int order = 1;
         for (juce::Component * c : { (juce::Component *) &mSearch, (juce::Component *) &mGenre, (juce::Component *) &mCountry,
                                      (juce::Component *) &mKind, (juce::Component *) &mOpenOnly, (juce::Component *) &mHideFull,
-                                     (juce::Component *) &mRefresh })
+                                     (juce::Component *) &mRefresh, (juce::Component *) &mTree })
             c->setExplicitFocusOrder(order++);
         mBar.setExplicitFocusOrder(order);
     }

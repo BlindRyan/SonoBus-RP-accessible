@@ -90,7 +90,10 @@ private:
         juce::Rectangle<int> r;
         auto * top = getParentComponent();
         auto * f = Component::getCurrentlyFocusedComponent();
-        if (mActive && top != nullptr && f != nullptr && top->isParentOf(f) && f->isShowing()) {
+        // No ring around a whole list (the stages and recent lists are Tab stops for screen readers)
+        const bool isList = f != nullptr && (dynamic_cast<TreeView*>(f) != nullptr || dynamic_cast<ListBox*>(f) != nullptr
+                                             || f->findParentComponentOfClass<TreeView>() != nullptr || f->findParentComponentOfClass<ListBox>() != nullptr);
+        if (mActive && ! isList && top != nullptr && f != nullptr && top->isParentOf(f) && f->isShowing()) {
             r = top->getLocalArea(f, f->getLocalBounds()).expanded(3);
             for (auto * p = f->getParentComponent(); p != nullptr && p != top && ! r.isEmpty(); p = p->getParentComponent())
                 r = r.getIntersection(top->getLocalArea(p, p->getLocalBounds()).expanded(3));
@@ -498,8 +501,8 @@ publicGroupsListModel(this)
     mRecentsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
     mRecentsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
     mRecentsListBox->setColour (ListBox::textColourId, Colours::whitesmoke.withAlpha(0.8f));
-    mRecentsListBox->setTitle(TRANS("Recent Groups"));
-    mRecentsListBox->setDescription(TRANS("Use the arrow keys to move through the groups, Enter to connect, and Delete to remove one"));
+    mRecentsListBox->setTitle(TRANS("Recent stages"));
+    mRecentsListBox->setDescription(TRANS("Use the arrow keys to move through the stages, Enter to connect, and Delete to remove one"));
     mRecentsListBox->setOutlineThickness (1);
 #if JUCE_IOS || JUCE_ANDROID
     mRecentsListBox->getViewport()->setScrollOnDragEnabled(true);
@@ -657,9 +660,11 @@ publicGroupsListModel(this)
     mServerConnectViewport->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
     // Each tab starts where one types first; the name / instrument / Connect row comes last.
     {
-        // Recents: the list and Clear All are no Tab stops (no ring around the whole list; Clear All is never
-        // one key press away); Tab moves through the name / instrument / Connect row.
-        mRecentsListBox->setWantsKeyboardFocus(false);
+        // Recents: the list is a Tab stop for screen readers (the focus ring skips it); Clear All is not
+        // (never one key press away); then Tab moves through the name / instrument / Connect row.
+        mRecentsListBox->setWantsKeyboardFocus(true);
+        mRecentsListBox->setExplicitFocusOrder(1);
+        mRecentsBar->setExplicitFocusOrder(2);
         mClearRecentsButton->setWantsKeyboardFocus(false);
         // Private Stage: five stops, hub, stage name, password, your name, instrument; Enter connects.
         for (Component * c : { (Component *) mServerGroupPasswordShowButton.get(), (Component *) mServerPasteButton.get(),
