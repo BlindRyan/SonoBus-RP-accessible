@@ -43,7 +43,19 @@ public:
         ZoomActualSize,
         ZoomIn,
         ZoomOut,
-        ShowAbout   // SonoBus RP About SonoBus RP (app menu)
+        ShowAbout,   // SonoBus RP About SonoBus RP (app menu)
+        ToggleChatAnnouncements,
+        ReadChatMessage1,   // Alt-1 reads newest message ... Alt-9 the 9th newest
+        ReadChatMessage2,
+        ReadChatMessage3,
+        ReadChatMessage4,
+        ReadChatMessage5,
+        ReadChatMessage6,
+        ReadChatMessage7,
+        ReadChatMessage8,
+        ReadChatMessage9,
+        FocusChatInput,   // Ctrl+Alt+Y
+        HideChatView      // Ctrl+Shift+Y
     };
     
 };
