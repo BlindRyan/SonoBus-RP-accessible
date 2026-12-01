@@ -63,7 +63,8 @@ jobs:
           path: SonoBus-RP-Accessible-Windows.zip
 
       # The update check looks for a release whose tag is the build stamp and an asset named
-      # sonobus-<stamp>-win.zip; the first line of the notes names the version.
+      # sonobus-<stamp>-win.zip; the first line of the notes names the version. The same zip is also
+      # attached as SonoBus-RP-Accessible-Windows.zip, so .../releases/latest/download/ always works.
       - name: Publish the release
         if: github.ref == 'refs/heads/accessibility'
         shell: pwsh
@@ -80,5 +81,5 @@ jobs:
           To install: unzip it and run the program inside. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
-          gh release create $stamp "sonobus-$stamp-win.zip" --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
+          gh release create $stamp "sonobus-$stamp-win.zip" SonoBus-RP-Accessible-Windows.zip --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
 
