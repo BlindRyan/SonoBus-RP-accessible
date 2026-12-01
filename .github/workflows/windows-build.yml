@@ -1,0 +1,59 @@
+name: Windows build
+
+# Builds the SonoBus RP player for Windows (64-bit) with the screen reader changes,
+# and keeps it as a download on the run's page. A published release gets the zip too.
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+  release:
+    types: [ published ]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Get Steinberg's ASIO SDK (GPLv3)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -MaximumRedirection 10
+          Expand-Archive asiosdk.zip -DestinationPath asiotmp
+          # the zip holds one folder; the build looks for ..\asiosdk\common
+          $common = Get-ChildItem -Path asiotmp -Recurse -Directory -Filter common | Where-Object { Test-Path (Join-Path $_.FullName "asio.h") } | Select-Object -First 1
+          if (-not $common) { throw "ASIO SDK: no common\asio.h found" }
+          $root = $common.Parent.FullName
+          Move-Item $root (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
+          Get-ChildItem (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON
+
+      - name: Build the player
+        run: cmake --build build --config Release --target SonoBus_Standalone --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "SonoBus-RP-Accessible-Windows"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item -Recurse "build/SonoBus_artefacts/Release/Standalone/*" $out
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+          Get-ChildItem $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonoBus-RP-Accessible-Windows
+          path: SonoBus-RP-Accessible-Windows.zip
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" SonoBus-RP-Accessible-Windows.zip --clobber

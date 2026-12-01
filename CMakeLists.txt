@@ -2,6 +2,9 @@
 # a convenient location, and then start making modifications.
 
 # The first line of any CMake project should be a call to `cmake_minimum_required`, which checks
+
+# Test builds of the screen reader changes: no offers to update to the regular SonoBus RP
+option(SONOBUS_SCREENREADER_TEST_BUILD "Screen reader test build (no automatic updates)" OFF)
 # that the installed CMake will be able to understand the following CMakeLists, and ensures that
 # CMake's behaviour is compatible with the named version. This is a standard CMake command, so more
 # information can be found in the CMake docs.
@@ -527,6 +530,7 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
         SONOBUS_PLUS_COMMIT="${SONOBUS_PLUS_COMMIT}"
         SONOBUS_UPSTREAM_BASE="${PROJECT_VERSION}"
         SONOBUSPLUS_BUILD=1
+        SONOBUS_SCREENREADER_TEST_BUILD=$<BOOL:${SONOBUS_SCREENREADER_TEST_BUILD}>
         ${PLAT_COMPILE_DEFS} )
 
     juce_add_binary_data("${target_name}_SBData" SOURCES

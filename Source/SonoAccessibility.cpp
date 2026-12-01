@@ -2,6 +2,7 @@
 // Screen reader (JAWS / NVDA / VoiceOver) helpers for SonoBus.
 
 #include "SonoAccessibility.h"
+#include <iostream>
 #include <typeinfo>
 
 #if JUCE_WINDOWS
@@ -139,6 +140,33 @@ namespace
         void globalFocusChanged (Component* focused) override
         {
             scrollIntoView (focused);
+
+            // For testing only: SONO_FOCUS_LOG=1 prints what gets keyboard focus and what a
+            // screen reader would call it.
+            static const bool logFocus = SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+            if (logFocus && focused != nullptr)
+            {
+                String spoken, role;
+                if (auto* h = focused->getAccessibilityHandler())
+                {
+                    spoken = h->getTitle();
+                    if (auto* v = h->getValueInterface()) spoken << " = " << v->getCurrentValueAsString();
+                    role = String ((int) h->getRole());
+                }
+                // the surrounding boxes a screen reader still sees, and their names
+                String context;
+                for (auto* a = focused->getParentComponent(); a != nullptr; a = a->getParentComponent())
+                    if (auto* ah = a->getAccessibilityHandler())
+                        if (! ah->isIgnored())
+                            context << " < " << String ((int) ah->getRole()) << "'" << ah->getTitle() << "'";
+                std::cout << "CONTEXT [" << spoken << "]" << context << std::endl;
+                auto* p = focused->getParentComponent();
+                std::cout << "FOCUS role " << role << " [" << spoken << "] " << typeid (*focused).name()
+                          << " in " << (p ? String (typeid (*p).name()) + " '" + p->getTitle() + "' " + p->getName() : String())
+                          << (dynamic_cast<Label*> (p) != nullptr ? " text '" + dynamic_cast<Label*> (p)->getText() + "'" : String())
+                          << (p && p->getParentComponent() ? " < " + String (typeid (*p->getParentComponent()).name()) + " '" + p->getParentComponent()->getTitle() + "'" : String())
+                          << std::endl;
+            }
         }
 
         JUCE_DECLARE_SINGLETON (FocusScroller, false)   // JUCE 7: no _INLINE variant
