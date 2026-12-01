@@ -3,8 +3,8 @@
 
 # The first line of any CMake project should be a call to `cmake_minimum_required`, which checks
 
-# Test builds of the screen reader changes: no offers to update to the regular SonoBus RP
-option(SONOBUS_SCREENREADER_TEST_BUILD "Screen reader test build (no automatic updates)" OFF)
+# Accessible builds from github.com/BlindRyan/SonoBus-RP-accessible: updates come from that fork's releases
+option(SONOBUS_SCREENREADER_TEST_BUILD "Accessible build (updates from the accessible fork)" OFF)
 # that the installed CMake will be able to understand the following CMakeLists, and ensures that
 # CMake's behaviour is compatible with the named version. This is a standard CMake command, so more
 # information can be found in the CMake docs.

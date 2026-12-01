@@ -1,13 +1,13 @@
 name: Windows build
 
-# Builds the SonoBus RP player for Windows (64-bit) with the screen reader changes,
-# and keeps it as a download on the run's page. A published release gets the zip too.
+# Builds the accessible SonoBus RP player for Windows (64-bit).
+# Every build is kept as a download on the run's page. A build of the "accessibility" branch is
+# also published as a release: the accessible build's update check offers the newest release.
+# If a build fails, GitHub emails the repository owner (the usual "failed workflow" notice).
 on:
   push:
     branches: [ "**" ]
   workflow_dispatch:
-  release:
-    types: [ published ]
 
 permissions:
   contents: write
@@ -20,6 +20,17 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Build stamp and version
+        id: stamp
+        shell: pwsh
+        run: |
+          $stamp = (Get-Date).ToUniversalTime().ToString("yyyy.MM.dd.HHmm")
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'set\(SONOBUS_PLUS_VERSION "([^"]+)"\)').Matches[0].Groups[1].Value
+          "stamp=$stamp" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "commit=$((git rev-parse --short HEAD).Trim())" >> $env:GITHUB_OUTPUT
+          Write-Host "SonoBus RP $ver, build $stamp"
+
       - name: Get Steinberg's ASIO SDK (GPLv3)
         shell: pwsh
         run: |
@@ -30,10 +41,9 @@ jobs:
           if (-not $common) { throw "ASIO SDK: no common\asio.h found" }
           $root = $common.Parent.FullName
           Move-Item $root (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
-          Get-ChildItem (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
 
       - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON -DSONOBUS_PLUS_BUILD=${{ steps.stamp.outputs.stamp }} -DSONOBUS_PLUS_COMMIT=${{ steps.stamp.outputs.commit }}
 
       - name: Build the player
         run: cmake --build build --config Release --target SonoBus_Standalone --parallel
@@ -52,8 +62,23 @@ jobs:
           name: SonoBus-RP-Accessible-Windows
           path: SonoBus-RP-Accessible-Windows.zip
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
+      # The update check looks for a release whose tag is the build stamp and an asset named
+      # sonobus-<stamp>-win.zip; the first line of the notes names the version.
+      - name: Publish the release
+        if: github.ref == 'refs/heads/accessibility'
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" SonoBus-RP-Accessible-Windows.zip --clobber
+        run: |
+          $stamp = "${{ steps.stamp.outputs.stamp }}"
+          $ver = "${{ steps.stamp.outputs.version }}"
+          Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
+          $notes = @"
+          SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
+
+          This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ steps.stamp.outputs.commit }}).
+          To install: unzip it and run the program inside. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
+          "@
+          $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
+          gh release create $stamp "sonobus-$stamp-win.zip" --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
+

@@ -104,6 +104,11 @@ std::unique_ptr<VersionInfo> VersionInfo::fetch (const String& endpoint)
     // SB_UPDATE_URL (env or sb_taps.conf) points the check at a
     // TEST appcast endpoint (same JSON shape) so the self-updater can be exercised without touching the live server.
     String base ("https://randomplanet.com/rp-update.php");
+   #if SONOBUS_SCREENREADER_TEST_BUILD
+    // The accessible build updates from its own releases (GitHub release JSON, same shape), so an update
+    // never replaces it with a build without the screen reader changes.
+    base = "https://api.github.com/repos/BlindRyan/SonoBus-RP-accessible/releases/latest";
+   #endif
     {
         String o;
         if (const char* e = std::getenv ("SB_UPDATE_URL"); e && e[0]) o = e;

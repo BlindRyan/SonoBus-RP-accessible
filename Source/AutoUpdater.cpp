@@ -62,14 +62,6 @@ void LatestVersionCheckerAndUpdater::checkForNewVersion (bool showAlerts)
 {
     // SonoBus RP the check goes to the project's update server (see VersionInfo::fetch), never to upstream.
     if (! JUCEApplicationBase::isStandaloneApp()) return;   // a plugin is updated by its installer, never from inside a host
-   #if SONOBUS_SCREENREADER_TEST_BUILD
-    // Installing the regular SonoBus RP would replace this screen reader test build, so don't offer it.
-    if (showAlerts)
-        AlertWindow::showMessageBoxAsync (AlertWindow::InfoIcon, TRANS("Screen reader test build"),
-            TRANS("This is a test build of SonoBus RP with screen reader changes, so it doesn't update itself. "
-                  "New test builds are at github.com/BlindRyan/sonobus-rp-accessible."));
-    return;
-   #endif
     if (! isThreadRunning())
     {
         showAlertWindows = showAlerts;
