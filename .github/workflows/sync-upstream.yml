@@ -1,0 +1,53 @@
+name: Bring in new SonoBus RP versions
+
+# Once a day: if Random Planet has changed SonoBus RP, merge their changes into the
+# "accessibility" branch (which keeps all the screen reader fixes) and start a Windows build.
+# That build is published as a release, and the accessible app offers it as an update.
+# If the merge needs a person (both sides changed the same lines), this run fails and
+# GitHub emails the owner; nothing is pushed and no release is made.
+on:
+  schedule:
+    - cron: "17 14 * * *"   # every day, 14:17 UTC (6:17 or 7:17 in Vancouver)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: accessibility
+          fetch-depth: 0
+
+      - name: Merge Random Planet's newest SonoBus RP
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch https://github.com/RandomPlanet-com/SonoBus-RP.git main
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo "Already up to date with Random Planet."
+            echo "changed=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "New from Random Planet:"
+          git log --oneline HEAD..FETCH_HEAD
+          if ! git merge --no-edit -m "Bring in Random Planet's SonoBus RP changes" FETCH_HEAD; then
+            echo "::error::Random Planet's new version changes the same lines as the screen reader fixes. The fixes need to be moved over by hand."
+            git diff --name-only --diff-filter=U
+            git merge --abort
+            exit 1
+          fi
+          git push origin HEAD:accessibility
+          echo "changed=yes" >> "$GITHUB_OUTPUT"
+
+      # A push made by this workflow doesn't start other workflows, so start the build directly.
+      - name: Build and publish the accessible version
+        if: steps.merge.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run windows-build.yml --ref accessibility
