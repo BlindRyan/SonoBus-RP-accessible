@@ -63,12 +63,6 @@ void HubUpdateCheck::checkOnce() {
     const char* const app = "sbplus-hub-linux";
     const char* const packageSuffix = ".tar.gz";
    #endif
-   #if SONOBUS_HUB_ACCESSIBLE
-    // The accessible build: Random Planet's regular hub would replace it with one screen readers can't use.
-    // New accessible hubs come from https://github.com/BlindRyan/SonoBus-RP-accessible/releases instead.
-    std::cout << "[HUB-UPDATE] accessible build: no update check against Random Planet's server\n";
-    return;
-   #endif
     const juce::String me(hubBuildId());
     juce::URL u(juce::String("https://randomplanet.com/rp-update.php?app=") + app + "&v=" + juce::URL::addEscapeChars(me, true)
                 + "&os=" + juce::URL::addEscapeChars(juce::SystemStats::getOperatingSystemName(), true)
@@ -77,6 +71,11 @@ void HubUpdateCheck::checkOnce() {
                #else
                 + "&arch=x86_64");
                #endif
+   #if SONOBUS_HUB_ACCESSIBLE
+    // The accessible build updates from the accessible fork's releases (GitHub's release JSON): Random Planet's
+    // regular hub would replace it with one screen readers can't use.
+    u = juce::URL("https://api.github.com/repos/BlindRyan/SonoBus-RP-accessible/releases/latest");
+   #endif
     if (const char* test = std::getenv("SB_HUB_UPDATE_CHECK_URL"); test && test[0]) u = juce::URL(test);   // test only
    #if JUCE_LINUX
     // The Linux hub is built without an HTTPS library, so requests go through curl.
@@ -97,13 +96,28 @@ void HubUpdateCheck::checkOnce() {
     HubUpdateZip zip;
     if (auto* assets = obj->getProperty("assets").getArray()) {
         if (assets->size() > 0) if (auto* a0 = (*assets)[0].getDynamicObject()) url = a0->getProperty("url").toString();
+       #if SONOBUS_HUB_ACCESSIBLE
+        // The release also carries the player: only the hub's own zip. GitHub gives the download address as
+        // browser_download_url and the checksum as "digest": "sha256:<hex>".
+        juce::ignoreUnused(packageSuffix);
+        for (const auto& a : *assets)
+            if (auto* o = a.getDynamicObject(); o != nullptr && o->getProperty("name").toString() == "SonoBus-RP-Hub-Accessible-Windows.zip") {
+                zip.url = o->getProperty("browser_download_url").toString();
+                zip.sha256 = o->getProperty("digest").toString().fromFirstOccurrenceOf("sha256:", false, true).trim();
+                zip.size = (juce::int64) o->getProperty("size");
+            }
+       #else
         for (const auto& a : *assets)
             if (auto* o = a.getDynamicObject(); o != nullptr && o->getProperty("name").toString().endsWith(packageSuffix)) {
                 zip.url = o->getProperty("url").toString();
                 zip.sha256 = o->getProperty("sha256").toString();
                 zip.size = (juce::int64) o->getProperty("size");
             }
+       #endif
     }
+   #if SONOBUS_HUB_ACCESSIBLE
+    url = obj->getProperty("html_url").toString();   // the release page, for Download when it can't install itself
+   #endif
     const bool available = me.isNotEmpty() && buildIsNewer(me, latest);
     HubUpdateInfo info;
     if (available) {
@@ -113,6 +127,10 @@ void HubUpdateCheck::checkOnce() {
         info.version = releaseVersionName(*obj);
         if (info.version.isEmpty()) info.version = latest;
         info.notesUrl = obj->getProperty("notes_url").toString().trim();
+       #if SONOBUS_HUB_ACCESSIBLE
+        info.notesUrl = url;
+        info.version = "accessible build " + latest;   // the releases are named by their build date
+       #endif
         if (!info.notesUrl.startsWith("https://")) info.notesUrl = "https://randomplanet.com/#sonobus-rp-hub";
     }
     {
