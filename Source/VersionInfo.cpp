@@ -179,9 +179,15 @@ std::unique_ptr<VersionInfo> VersionInfo::fetch (const String& endpoint)
     {
         if (auto* assetJson = asset.getDynamicObject())
         {
+            // Zip assets carry sha256 + size. GitHub's release JSON (the accessible build's update
+            // source) gives the checksum as "digest": "sha256:<hex>" instead.
+            String sha256 = assetJson->getProperty ("sha256").toString();
+            const String digest = assetJson->getProperty ("digest").toString();
+            if (sha256.isEmpty() && digest.startsWithIgnoreCase ("sha256:"))
+                sha256 = digest.fromFirstOccurrenceOf (":", false, false).trim();
             parsedAssets.push_back ({ assetJson->getProperty ("name").toString(),
                                       assetJson->getProperty ("url").toString(),
-                                      assetJson->getProperty ("sha256").toString(),                 // Zip assets carry sha256 + size
+                                      sha256,
                                       (int64) assetJson->getProperty ("size") });
             jassert (parsedAssets.back().name.isNotEmpty());
             jassert (parsedAssets.back().url.isNotEmpty());
