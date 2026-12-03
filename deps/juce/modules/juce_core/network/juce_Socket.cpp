@@ -747,7 +747,10 @@ int DatagramSocket::write (const String& remoteHostname, int remotePortNumber,
         lastRemotePeer = std::make_unique<RemoteAddrInfo>(remoteHostname, remotePortNumber);
     }
 
-    struct addrinfo* info = reinterpret_cast<struct addrinfo*> (lastRemotePeer->getAddrInfo());        
+    struct addrinfo* info = reinterpret_cast<struct addrinfo*> (lastRemotePeer->getAddrInfo());
+
+    if (info == nullptr)   // the host name did not resolve
+        return -1;
 
     return (int) ::sendto (handle, (const char*) sourceBuffer,
                            (juce_recvsend_size_t) numBytesToWrite, 0,

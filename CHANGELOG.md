@@ -2,6 +2,19 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-02
+
+### SonoBus RP 1.4.2
+
+- Fixed: a crash when the Stages directory pinged a stage whose address could not be looked up. That stage now shows "no answer to ping".
+- Fixed (Mac): quitting SonoBus RP while macOS was still asking about the microphone could replace your settings with the defaults. Your settings are now kept.
+- Running without a window (-q): a stage link now works as the stage to join, and long options take their value after a space (--group TESTGROUP) as well as with = (--group=TESTGROUP).
+
+### SonoBus RP Plugins 1.4.2
+
+- Fixed: the plugin could crash the DAW (seen in Logic) when the DAW suddenly handed it a larger audio buffer, for example when a track's input monitoring was switched back on.
+- The Stages directory fix of SonoBus RP 1.4.2.
+
 ## 2026-11-29
 
 ### SonoBus RP 1.4.1

@@ -162,6 +162,7 @@ public:
 #endif
         setupAudioDevices (enableAudioInput, preferredDefaultDeviceName, options.get());
         reloadPluginState();
+        stateLoaded = true;   // from here on, saving writes what the user has, not the startup defaults
         startPlaying();
 
        if (autoOpenMidiDevices)
@@ -374,8 +375,13 @@ public:
         o.launchAsync();
     }
 
+    // Settings are loaded only in init(), which on a Mac waits for the microphone answer. A quit before that would
+    // save the empty startup state over the user's settings, so nothing is saved until they were loaded.
+    bool stateLoaded = false;
+
     void saveAudioDeviceState()
     {
+        if (! stateLoaded) { fprintf (stderr, "[SB-SETTINGS] not saved: quit before the settings were loaded\n"); return; }
         if (settings != nullptr)
         {
             std::unique_ptr<XmlElement> xml (deviceManager.createStateXml());
@@ -516,6 +522,7 @@ public:
     //==============================================================================
     void savePluginState()
     {
+        if (! stateLoaded) return;   // see stateLoaded
         if (settings != nullptr && processor != nullptr)
         {
             auto * sonobusprocessor = dynamic_cast<SonobusAudioProcessor*>(processor.get());

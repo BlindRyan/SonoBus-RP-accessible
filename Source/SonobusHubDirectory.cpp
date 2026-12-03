@@ -82,19 +82,28 @@ bool HubStageDirectory::post(const std::string& path, const std::string& json, i
 // The directory owns the genre list: "genres" in its public stage list. A directory that sends none, or cannot be
 // reached, leaves the hub on the list it has.
 bool HubStageDirectory::fetchGenres() {
-    const juce::String url = juce::String(mBase) + "api/1/stages";
+    // mBase is the API root (".../api/1/"), the same one check-ins post to: the list is "stages" under it.
+    const juce::String url = juce::String(mBase) + "stages";
+    const auto failed = [&](const juce::String& why) {
+        if (!mGenresFailed) std::cout << "[HUB-STAGES] genre list not read from " << url << ": " << why
+                                      << "; the Genre choice keeps its list, next try in 10 minutes\n";
+        mGenresFailed = true;
+        return false;
+    };
     juce::String body;
 #if JUCE_LINUX || JUCE_MAC || JUCE_WINDOWS
     int rc = 0;
     body = runCurl({ "curl", "-4", "-sS", "-f", "--connect-timeout", "8", "--max-time", "15", url }, rc);
-    if (rc != 0) return false;
+    if (rc != 0) return failed("curl exit " + juce::String(rc) + (rc == 22 ? " (HTTP error)" : ""));
 #else
     std::unique_ptr<juce::InputStream> in(juce::URL(url).createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress).withConnectionTimeoutMs(10000)));
-    if (in == nullptr) return false;
+    if (in == nullptr) return failed("not reachable");
     body = in->readEntireStreamAsString();
 #endif
     const auto v = juce::JSON::parse(body);
-    if (v.getDynamicObject() == nullptr) return false;
+    if (v.getDynamicObject() == nullptr) return failed("the answer is not a stage list");
+    if (mGenresFailed) std::cout << "[HUB-STAGES] genre list read again from " << url << "\n";
+    mGenresFailed = false;
     std::vector<std::string> genres;
     if (const auto* ga = v["genres"].getArray())
         for (const auto& g : *ga) if (g.isString()) genres.push_back(g.toString().toStdString());

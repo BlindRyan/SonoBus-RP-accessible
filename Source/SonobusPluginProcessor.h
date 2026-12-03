@@ -27,6 +27,7 @@
 #include "zitaRev.h"
 
 #include "SoundboardChannelProcessor.h"
+#include "SetupGate.h"
 
 typedef MVerb<float> MVerbFloat;
 
@@ -1302,7 +1303,11 @@ private:
 
     void updateRemotePeerSendChannels(int index, RemotePeer * remote);
 
-    void setupSourceFormatsForAll();
+    bool setupSourceFormatsForAll(bool mustRun = false);
+    void sbFitRecvMeter(RemotePeer * peer, int channels);
+    // A set-up of what the audio callback uses runs alone (SetupGate.h has the rule): prepareToPlay and the
+    // SendThread's set-up after a new block size never run inside an audio callback, nor two at once.
+    sbgate::SetupGate mSbSetupGate;
     ValueTree getSendUserFormatLayoutTree();
 
     void applyLayoutFormatToPeer(RemotePeer * remote, const ValueTree & valtree);
