@@ -842,6 +842,7 @@ struct SonobusAudioProcessor::RemotePeer {
 
     // channel groups
     SonoAudio::ChannelGroup chanGroups[MAX_CHANGROUPS];
+    double chanGroupsRate = 0.0;   // the sample rate the groups' effects were built for: built again only for another rate
     int numChanGroups = 1;
     bool modifiedChanGroups = false;
     bool modifiedMultiChanGroups = false;
@@ -12151,10 +12152,16 @@ void SonobusAudioProcessor::doSendData()
         mPendingUnmute = false;
     }
 
+    // Cleared before the set-up, so a request the audio thread makes meanwhile stays. The set-up runs alone
+    // (sbgate::SetupGate); when the audio callback in flight does not end in time it is tried again next round.
+    bool sbSetupDone = false;
     if (mNeedsSampleSetup.get()) {
         DBG("Doing sample setup for all");
-        setupSourceFormatsForAll();
         mNeedsSampleSetup = false;
+        sbSetupDone = setupSourceFormatsForAll();
+        if (!sbSetupDone) mNeedsSampleSetup = true;
+    }
+    if (sbSetupDone) {
 
         // reset all incoming by toggling muting
         if (!mMainRecvMute.get()) {
@@ -13121,7 +13128,7 @@ int32_t SonobusAudioProcessor::handleSinkEvents(const aoo_event ** events, int32
                     // /format from the (possibly restarted) hub source means
                     // the feed is bound again — stop the rebind watchdog.
                     peer->hostedFeedStale = false;
-                    peer->recvMeterSource.resize(f.header.nchannels, meterRmsWindow);
+                    sbFitRecvMeter(peer, f.header.nchannels);
 
                     // check for layout
                     bool gotuserformat = false;
@@ -13155,7 +13162,7 @@ int32_t SonobusAudioProcessor::handleSinkEvents(const aoo_event ** events, int32
 
                             peer->oursink->setup(getSampleRate(), currSamplesPerBlock, sinkchan);
                         }
-                        peer->recvMeterSource.resize (peer->recvChannels, meterRmsWindow);
+                        sbFitRecvMeter(peer, peer->recvChannels);
 
                         // for now if > 2, all on own changroup (by default)
 
@@ -17159,6 +17166,7 @@ SonobusAudioProcessor::RemotePeer * SonobusAudioProcessor::doAddRemotePeerIfNece
         for (auto chgrpi = 0; /*chgrpi < s->numChanGroups && */ chgrpi < MAX_CHANGROUPS; ++chgrpi) {
             retpeer->chanGroups[chgrpi].init(getSampleRate());
         };
+        retpeer->chanGroupsRate = getSampleRate();
 
 
         // now add it, once initialized
@@ -18186,6 +18194,11 @@ void SonobusAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     // initialisation that you need..
     bool blocksizechanged = lastSamplesPerBlock != samplesPerBlock;
 
+    // Everything below sets up what the audio callback uses: alone (sbgate::SetupGate). A host does not render
+    // while it prepares; one that does gets silence for those blocks. A callback that never ends (2 s) does not
+    // stop the host's prepare.
+    const sbgate::ScopedSetup sbSetup (mSbSetupGate, 2000);
+
     // PROBE INJECTOR — (re)build the one-period probe table
     // at the device rate here, off the audio thread. No-op unless SB_PROBE_INJECT.
     sbtap::probeInjectPrepare(sampleRate);
@@ -18346,9 +18359,9 @@ void SonobusAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
         sendMeterSource.resize (realsendchans, meterRmsWindow);
     }
 
-    setupSourceFormatsForAll();
+    setupSourceFormatsForAll(true);
 
-    
+
     ensureBuffers(samplesPerBlock);
 
 
@@ -18386,8 +18399,30 @@ void SonobusAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     sendRemotePeerInfoUpdate();
 }
 
-void SonobusAudioProcessor::setupSourceFormatsForAll()
+// A player's stream has more channels than its meter: the meter is made wider, outside any audio callback (the
+// callback measures into it). It is never made narrower and never made again for the same width: the windows
+// read it at any time. When the gate is not free right now the meter stays as it is (it shows fewer channels)
+// until the next format message or set-up.
+void SonobusAudioProcessor::sbFitRecvMeter(RemotePeer * peer, int channels)
 {
+    channels = jlimit(1, (int) MAX_PANNERS, channels);
+    if (peer == nullptr || peer->recvMeterSource.getNumChannels() >= channels) return;
+    const sbgate::ScopedSetup sbSetup (mSbSetupGate, 50, true);   // the caller holds the core lock: try only
+    if (sbSetup.ok()) peer->recvMeterSource.resize(channels, meterRmsWindow);
+}
+
+bool SonobusAudioProcessor::setupSourceFormatsForAll(bool mustRun)
+{
+    // This resizes the players' work buffers and meters and builds the effects of their channel groups again:
+    // all things the audio callback uses every block. It runs alone: one set-up at a time (prepareToPlay on the
+    // host's thread and the SendThread after a new block size can both ask), never inside an audio callback.
+    // The SendThread comes here holding the core lock for reading, which a set-up takes too: it only TRIES for
+    // the gate and waits a few milliseconds for the callback in flight (which may itself be waiting for the core
+    // lock behind a writer); when that fails it comes back on its next round. prepareToPlay (mustRun) holds the
+    // gate already.
+    const sbgate::ScopedSetup sbSetup (mSbSetupGate, mustRun ? 2000 : 5, !mustRun);
+    if (!sbSetup.ok() && !mustRun) return false;
+
     g_sbFmtWhy = "forall";
     const ScopedReadLock sl (mCoreLock);
     //const ScopedLock slformat (mSourceFormatLock);
@@ -18399,8 +18434,10 @@ void SonobusAudioProcessor::setupSourceFormatsForAll()
     int i=0;
     for (auto s : mRemotePeers) {
         if (s->infoOnly) { ++i; continue; }
-        if (s->workBuffer.getNumSamples() < currSamplesPerBlock) {
-            s->workBuffer.setSize(jmax(2, s->recvChannels), currSamplesPerBlock, false, false, true);
+        // Never smaller than it is (the audio callback may have made it larger for a block of more frames), and
+        // wide enough for what the callback asks of it.
+        if (s->workBuffer.getNumSamples() < currSamplesPerBlock || s->workBuffer.getNumChannels() < jmax(2, jmax(outchannels, s->recvChannels))) {
+            s->workBuffer.setSize(jmax(2, jmax(outchannels, s->recvChannels)), jmax(currSamplesPerBlock, s->workBuffer.getNumSamples()), false, false, true);
         }
 
         s->sendChannels = isAnythingRoutedToPeer(i) ? outchannels : s->nominalSendChannels <= 0 ? inchannels : s->nominalSendChannels;
@@ -18444,13 +18481,22 @@ void SonobusAudioProcessor::setupSourceFormatsForAll()
             //s->latencyMeasurer.reset(new LatencyMeasurer());
         }
 
-        s->recvMeterSource.resize (s->recvChannels, meterRmsWindow);
+        // The meter keeps its storage while it is wide enough: the windows read it at any time (a new block size
+        // alone no longer makes it again; its RMS window then stays the one it has).
+        if (s->recvMeterSource.getNumChannels() < s->recvChannels) {
+            s->recvMeterSource.resize (s->recvChannels, meterRmsWindow);
+        }
         //s->sendMeterSource.resize (s->sendChannels, meterRmsWindow);
 
-        // XXX
-        for (auto chgrpi = 0; /*chgrpi < s->numChanGroups && */ chgrpi < MAX_CHANGROUPS; ++chgrpi) {
-            s->chanGroups[chgrpi].init(sampleRate);
-        };
+        // The effects of this player's groups are built for a sample rate; a new block size does not touch them.
+        // (Before, all 64 groups were built again at every set-up, on the SendThread, under the running audio
+        // callback.)
+        if (s->chanGroupsRate != sampleRate) {
+            for (auto chgrpi = 0; /*chgrpi < s->numChanGroups && */ chgrpi < MAX_CHANGROUPS; ++chgrpi) {
+                s->chanGroups[chgrpi].init(sampleRate);
+            };
+            s->chanGroupsRate = sampleRate;
+        }
 
         // for now the first channel group has them all
         //s->chanGroups[0].init(sampleRate);
@@ -18460,7 +18506,7 @@ void SonobusAudioProcessor::setupSourceFormatsForAll()
     }
 
     updateRemotePeerUserFormat();
-
+    return true;
 }
 
 
@@ -18884,6 +18930,10 @@ static void monTestPrepare(SonobusAudioProcessor& p) {
 void SonobusAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midiMessages)
 {
     ScopedNoDenormals noDenormals;
+    // A set-up of what this callback uses is running on another thread (the host prepares, or the players'
+    // buffers follow a new block size): this block touches none of it and is silent. sbgate::SetupGate has the rule.
+    if (!mSbSetupGate.audioEnter()) { buffer.clear(); return; }
+    struct SbGateLeave { sbgate::SetupGate & g; ~SbGateLeave() { g.audioLeave(); } } sbGateLeave { mSbSetupGate };
 #if !JUCE_WINDOWS
     {   // Interval between audio callbacks (nominal = block period); bunching shows as a big max
         const uint64_t nowNs = sbNowNs();
@@ -19531,11 +19581,18 @@ void SonobusAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer
                 continue;
             }
 
-            // just in case, should be exceedingly rare this is necessary
-            if (remote->workBuffer.getNumSamples() < currSamplesPerBlock
-                || remote->recvChannels > remote->workBuffer.getNumChannels()
-                || mainBusOutputChannels > remote->workBuffer.getNumChannels()) {
-                remote->workBuffer.setSize(jmax(2, jmax(mainBusOutputChannels, remote->recvChannels)), currSamplesPerBlock, false, false, true);
+            // The work buffer holds THIS callback's frames, whatever block size the last set-up was made for: a
+            // host can hand over more frames than that without notice, and the set-up for the new size comes
+            // about 30 blocks later.
+            const int sbWorkFrames = sbgate::framesToHold(numSamples, currSamplesPerBlock);
+            const int sbWorkChans = jmax(2, jmax(mainBusOutputChannels, remote->recvChannels));
+            if (!sbgate::holds(remote->workBuffer.getNumSamples(), remote->workBuffer.getNumChannels(), numSamples, sbWorkChans)
+                || remote->workBuffer.getNumSamples() < currSamplesPerBlock) {
+                remote->workBuffer.setSize(sbWorkChans, sbWorkFrames, false, false, true);
+            }
+            if (!sbgate::holds(remote->workBuffer.getNumSamples(), remote->workBuffer.getNumChannels(), numSamples, sbWorkChans)) {
+                ++rindex;   // could not be made large enough: this player is silent for the block, nothing is written
+                continue;
             }
 
             remote->workBuffer.clear(0, numSamples);
@@ -19554,11 +19611,11 @@ void SonobusAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer
                 // get audio data coming in from outside into tempbuf
                 const ScopedReadLock sl (remote->sinkLock); // not contended, should be able to get rid of
 
-                // just in case, should be exceedingly rare this is necessary
-                if (remote->workBuffer.getNumSamples() < currSamplesPerBlock
-                    || remote->recvChannels > remote->workBuffer.getNumChannels()
-                    || mainBusOutputChannels > remote->workBuffer.getNumChannels()) {
-                    remote->workBuffer.setSize(jmax(2, jmax(mainBusOutputChannels, remote->recvChannels)), currSamplesPerBlock, false, false, true);
+                // Once more under the sink's lock (the player's channel count changes under it): the same rule as
+                // above, by this callback's frames.
+                const int sbWorkChansNow = jmax(2, jmax(mainBusOutputChannels, remote->recvChannels));
+                if (!sbgate::holds(remote->workBuffer.getNumSamples(), remote->workBuffer.getNumChannels(), numSamples, sbWorkChansNow)) {
+                    remote->workBuffer.setSize(sbWorkChansNow, sbgate::framesToHold(numSamples, currSamplesPerBlock), false, false, true);
                 }
 
                 remote->workBuffer.clear(0, numSamples);

@@ -298,7 +298,10 @@ int32_t aoo::sink::setup(int32_t samplerate,
         samplerate_ = samplerate;
         blocksize_ = blocksize;
 
-        buffer_.resize(blocksize_ * nchannels_);
+        // Room for a callback of up to 8192 frames, so that process() does not allocate when the host hands over
+        // more frames than this set-up was made for (see process()).
+        buffer_.reserve((size_t) std::max<int32_t>(blocksize_, 8192) * (size_t) nchannels_);
+        buffer_.resize((size_t) blocksize_ * (size_t) nchannels_);
 
         // reset timer + time DLL filter
         timer_.setup(samplerate_, blocksize_);
@@ -792,7 +795,18 @@ int32_t aoo_sink_process(aoo_sink *sink, aoo_sample **data,
 int32_t aoo::sink::process(aoo_sample **data, int32_t nsampframes, uint64_t t){
     // we need to respect the nframes passed in here, which may be smaller than
     // the blocksize (the host may be splitting the processing, etc)
-    std::fill(buffer_.begin(), buffer_.end(), 0);
+    // ... or LARGER: a plugin host hands over more frames than the sink was set up for (a track that goes from
+    // the small buffer to the big one) before anyone can call setup() again. The channels then lie nsampframes
+    // apart in buffer_, not blocksize_ apart: with the old spacing the last channel was written, and every
+    // channel copied out, past the end of buffer_. Growing it here is rare (the first such callback only), does
+    // not allocate up to 8192 frames (setup() reserved that) and is safe: setup() and process() never run at the
+    // same time (the caller's lock).
+    const int32_t stride = std::max(blocksize_, nsampframes);
+    const size_t used = (size_t) stride * (size_t) std::max<int32_t>(nchannels_, 0);
+    if (buffer_.size() < used){
+        buffer_.resize(used);
+    }
+    std::fill(buffer_.begin(), buffer_.begin() + (std::ptrdiff_t) used, 0);
 
     bool didsomething = false;
 
@@ -833,7 +847,7 @@ int32_t aoo::sink::process(aoo_sample **data, int32_t nsampframes, uint64_t t){
     int alive = 0;
     int produced = 0;
     for (auto& src : sources_){
-        if (src.process(*this, buffer_.data(), blocksize_, nsampframes)){
+        if (src.process(*this, buffer_.data(), stride, nsampframes)){
             didsomething = true;
             produced++;
         }
@@ -869,7 +883,7 @@ int32_t aoo::sink::process(aoo_sample **data, int32_t nsampframes, uint64_t t){
 
     if (didsomething){
     #if AOO_CLIP_OUTPUT
-        for (auto it = buffer_.begin(); it != buffer_.end(); ++it){
+        for (auto it = buffer_.begin(); it != buffer_.begin() + (std::ptrdiff_t) used; ++it){
             if (*it > 1.0){
                 *it = 1.0;
             } else if (*it < -1.0){
@@ -879,7 +893,7 @@ int32_t aoo::sink::process(aoo_sample **data, int32_t nsampframes, uint64_t t){
     #endif
         // copy buffers
         for (int i = 0; i < nchannels_; ++i){
-            auto buf = &buffer_[i * blocksize_];
+            auto buf = &buffer_[(size_t) i * (size_t) stride];
             std::copy(buf, buf + nsampframes, data[i]);
         }
         return 1;

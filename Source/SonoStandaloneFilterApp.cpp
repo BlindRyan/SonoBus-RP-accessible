@@ -151,6 +151,39 @@ static void sbTerminateHandler()
     abort();
 }
 
+// A stage link given on the command line: sonobusrp://host:port/?g=stage[&p=password] or a web invite link
+// (…/join?s=host:port&g=stage#p=password). Fills host, port, stage, password; false when it is not a stage link.
+static bool sbStageLinkToConnInfo(const String& text, AooServerConnectionInfo& info)
+{
+    if (text.isEmpty()) return false;
+    URL url(text);
+    if (! url.isWellFormed()) return false;
+    const auto& names = url.getParameterNames();
+    const auto& vals = url.getParameterValues();
+    int ind = names.indexOf("stage", true);
+    if (ind < 0) ind = names.indexOf("g", true);
+    if (ind < 0 || vals[ind].trim().isEmpty()) return false;
+    String host; int port = 0;
+    const String scheme = url.getScheme();
+    if (scheme == "sonobusrp" || scheme == "sonobusplus" || scheme == "sonobus") {
+        host = url.getDomain().upToFirstOccurrenceOf(":", false, true);
+        port = url.getPort();
+    } else {
+        const int s = names.indexOf("s", true);
+        if (s < 0) return false;
+        host = vals[s].upToFirstOccurrenceOf(":", false, true);
+        port = vals[s].fromFirstOccurrenceOf(":", false, false).getIntValue();
+    }
+    if (host.isEmpty()) return false;
+    info.serverHost = host;
+    info.serverPort = port > 0 ? port : DEFAULT_SERVER_PORT;
+    info.groupName = vals[ind].trim();
+    if ((ind = names.indexOf("p", true)) >= 0) info.groupPassword = vals[ind];
+    else if (URL::removeEscapeChars(url.getAnchorString()).startsWith("#p=")) info.groupPassword = URL::removeEscapeChars(url.getAnchorString()).substring(3);
+    info.groupIsPublic = (ind = names.indexOf("public", true)) >= 0 && vals[ind].getIntValue() > 0;
+    return true;
+}
+
 class SonobusStandaloneFilterApp  : public JUCEApplication, public Timer
 {
 public:
@@ -570,7 +603,23 @@ public:
 
         setupDefaultConnInfo();
 
-        auto connserv = arglist.removeValueForOption(serverSpec);
+        // A long option also takes its value as the next word ("--group YYZ"), like the short form ("-g YYZ").
+        // The bare long name is looked for first: JUCE drops it when it has no "=value".
+        auto takeValue = [&arglist](const String& spec) -> String {
+            for (const auto& name : StringArray::fromTokens(spec, "|", "")) {
+                if (! name.startsWith("--")) continue;
+                for (int i = 0; i + 1 < arglist.arguments.size(); ++i) {
+                    if (arglist.arguments.getReference(i).text == name) {
+                        const String v = arglist.arguments.getReference(i + 1).text;
+                        arglist.arguments.removeRange(i, 2);
+                        return v;
+                    }
+                }
+            }
+            return arglist.removeValueForOption(spec);
+        };
+
+        auto connserv = takeValue(serverSpec);
         if (connserv.isNotEmpty()) {
             cmdlineConnInfo.serverHost =  connserv.upToFirstOccurrenceOf(":", false, true);
             String portpart = connserv.fromFirstOccurrenceOf(":", false, false);
@@ -583,44 +632,52 @@ public:
             copyInfo = true;
         }
 
-        auto groupname = arglist.removeValueForOption(groupSpec);
+        auto groupname = takeValue(groupSpec);
         if (groupname.isNotEmpty()) {
             cmdlineConnInfo.groupName = groupname.trim();
             doInitialConnect = true;
             copyInfo = true;
         }
 
-        auto grouppass = arglist.removeValueForOption(groupPassSpec);
+        auto grouppass = takeValue(groupPassSpec);
         if (grouppass.isNotEmpty()) {
             cmdlineConnInfo.groupPassword = grouppass;
             copyInfo = true;
         }
 
-        auto username = arglist.removeValueForOption(userNameSpec);
+        auto username = takeValue(userNameSpec);
         if (username.isNotEmpty()) {
             cmdlineConnInfo.userName = username.trim();
             copyInfo = true;
         }
 
-        auto setupfile = arglist.removeValueForOption(loadSetupSpec);
+        auto setupfile = takeValue(loadSetupSpec);
         if (setupfile.isNotEmpty()) {
             loadSetupFilename = setupfile;
         }
 
 
-        if (arglist.removeOptionIfFound(headlessSpec)) {
-
-            doHeadless = true;
-
-            if (!doInitialConnect) {
-                std::cout << TRANS("Error: you need to specify a stage to connect to for headless operation right now... eventually there will be an OSC interface.") << std::endl;
-                doImmediateQuit = true;
-            }
-        }
+        const bool headlessAsked = arglist.removeOptionIfFound(headlessSpec);
 
         // what args remain? assume it's a URL
         if (arglist.arguments.size() > 0) {
             cmdlineArgUrl = arglist.arguments.getLast().text;
+        }
+
+        if (headlessAsked) {
+
+            doHeadless = true;
+
+            // Without a window a stage link is the stage to join (with a window the editor opens the link).
+            if (!doInitialConnect && sbStageLinkToConnInfo(cmdlineArgUrl.trim().unquoted(), cmdlineConnInfo)) {
+                doInitialConnect = true;
+                copyInfo = true;
+            }
+
+            if (!doInitialConnect) {
+                std::cout << TRANS("Error: give a stage to join: a stage link, or -c host:port -g stage (-p password for a locked stage).") << std::endl;
+                doImmediateQuit = true;
+            }
         }
 
     }

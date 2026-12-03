@@ -28,6 +28,7 @@ private:
     std::string mBase, mHubId, mHubKey;
     juce::File mDataDir;
     bool mListed = false;
+    bool mGenresFailed = false;   // the last genre read failed and was logged; the next failure stays quiet
     std::string mHostId;     // directory thread only
     int mPendingPeak = 0;    // most players at once since the last answered check-in; directory thread only
     std::atomic<bool> mLeaveOnStop{true};
