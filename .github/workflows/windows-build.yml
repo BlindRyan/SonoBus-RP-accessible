@@ -43,10 +43,20 @@ jobs:
           Move-Item $root (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
 
       - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON -DSONOBUS_PLUS_BUILD=${{ steps.stamp.outputs.stamp }} -DSONOBUS_PLUS_COMMIT=${{ steps.stamp.outputs.commit }}
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON "-DSONOBUS_PLUS_BUILD=${{ steps.stamp.outputs.stamp }}" "-DSONOBUS_PLUS_COMMIT=${{ steps.stamp.outputs.commit }}"
 
       - name: Build the player
         run: cmake --build build --config Release --target SonoBus_Standalone --parallel
+
+      # The updater finds its own build stamp inside the program; refuse to publish a build without it.
+      - name: Check the build stamp is in the program
+        shell: pwsh
+        run: |
+          $stamp = "${{ steps.stamp.outputs.stamp }}"
+          $exe = "build/SonoBus_artefacts/Release/Standalone/SonoBus RP.exe"
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if (-not $text.Contains($stamp)) { throw "The program does not contain its build stamp $stamp" }
+          Write-Host "Build stamp $stamp found in the program"
 
       - name: Package
         shell: pwsh
