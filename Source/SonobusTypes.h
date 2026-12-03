@@ -55,7 +55,8 @@ public:
         ReadChatMessage8,
         ReadChatMessage9,
         FocusChatInput,   // Ctrl+Alt+Y
-        HideChatView      // Ctrl+Shift+Y
+        HideChatView,     // Ctrl+Shift+Y
+        SpeakConnectionStatus   // Alt+P: speak your ping and latency on the stage
     };
     
 };

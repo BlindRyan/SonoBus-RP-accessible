@@ -7,6 +7,7 @@
 #include "SbChooserCombo.h"
 #include "SonobusPluginProcessor.h"
 #include "SonoAccessibility.h"
+#include "ScreenReaderAnnouncer.h"
 #include "SonobusPluginEditor.h"
 #include "SonobusPlusVersion.h"
 
@@ -6648,6 +6649,15 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
                 info.addDefaultKeypress ('a', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
             }
             break;
+        case SonobusCommands::SpeakConnectionStatus:
+            info.setInfo (TRANS("Speak Ping and Latency"),
+                          TRANS("Speak your ping and latency on the stage with the screen reader"),
+                          TRANS("Popup"), 0);
+            info.setActive(true);
+            if (useKeybindings) {
+                info.addDefaultKeypress ('p', ModifierKeys::altModifier);
+            }
+            break;
         case SonobusCommands::ReadChatMessage1:
         case SonobusCommands::ReadChatMessage2:
         case SonobusCommands::ReadChatMessage3:
@@ -6715,6 +6725,7 @@ void SonobusAudioProcessorEditor::getAllCommands (Array<CommandID>& cmds) {
     for (int i = SonobusCommands::ReadChatMessage1; i <= SonobusCommands::ReadChatMessage9; ++i) {
         cmds.add(i);
     }
+    cmds.add(SonobusCommands::SpeakConnectionStatus);
 }
 
 bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
@@ -6921,6 +6932,12 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
                 mChatView->readRecentMessage((int) info.commandID - (int) SonobusCommands::ReadChatMessage1 + 1);
             }
             break;
+        case SonobusCommands::SpeakConnectionStatus:
+            if (mPeerContainer) {
+                mPeerContainer->updatePeerViews();   // fresh figures, not the last timer tick's
+                ScreenReaderAnnouncer::announce(this, mPeerContainer->getSpokenConnectionStatus(), true);
+            }
+            break;
 
         default:
             ret = false;
@@ -7018,6 +7035,7 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleAllMonitorDelay);
             break;
         case MenuGroupIndex:
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::SpeakConnectionStatus);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::CopyGroupLink);
             if (!parent.processor.isHostedMixModeEnabled()) {   // Stock direct-connect features, meaningless on a hub
                 retval.addCommandItem (&parent.commandManager, SonobusCommands::GroupLatencyMatch);

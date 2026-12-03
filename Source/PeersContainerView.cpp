@@ -2650,6 +2650,24 @@ void PeersContainerView::updatePeerViews(int specific)
                     mHubHdr.pingCol = haveSelf && hubconn && cRtt >= 0.0f ? pingcol(cRtt) : est;
                     mHubHdr.latCol = haveSelf && hubconn && delayMs >= 0.0f ? delaycol(delayMs) : est;
                     mHubHdr.linkCol = hubconn && ! linkSettling ? dropcol : mutedTextColor;
+                    {   // The same figures as a sentence, for the screen reader key (Alt+P)
+                        auto spokenMs = [](const String& v) {
+                            if (v.startsWith("?")) return TRANS("not known yet");
+                            if (v.startsWith("~")) return TRANS("about") + " " + v.substring(1) + " " + TRANS("milliseconds");
+                            return v + " " + TRANS("milliseconds");
+                        };
+                        const String latVal = delayMs >= 0.0f ? (recvStr.startsWith("~") ? "~" : "") + String((int) std::lround(delayMs)) : String("?");
+                        String sp;
+                        if (! hubconn) sp << TRANS("Disconnected") << ". ";
+                        sp << TRANS("Ping") << " " << spokenMs(pingStr) << ". "
+                           << TRANS("Latency") << " " << spokenMs(latVal) << ". ";
+                        if (linkSettling) sp << TRANS("Link: settling");
+                        else sp << TRANS("Link") << ": " << String(recent) << " " << (recent == 1 ? TRANS("drop") : TRANS("drops")) << " " << TRANS("in the last minute");
+                        sp << ".";
+                        if (! haveSelf && hubconn) sp << " " << TRANS("Estimate: no report from the hub yet.");
+                        if (mHubHdr.rec.isNotEmpty()) sp << " " << mHubHdr.rec.replace(String::fromUTF8("\xe2\x97\x8f "), "").replace(TRANS("REC") + ":", TRANS("Recording") + ":") << ".";
+                        mHubHdr.spoken = sp;
+                    }
                     mHubHdr.valid = true;
                     fitHubHeader();
                 }
@@ -3922,4 +3940,28 @@ void PeersContainerView::sliderValueChanged (Slider* slider)
        }
    }
 
+}
+
+String PeersContainerView::getSpokenConnectionStatus() const
+{
+    const bool inSession = processor.isConnectedToServer() && processor.getCurrentJoinedGroup().isNotEmpty();
+    if (! inSession) return TRANS("Not on a stage");
+
+    if (processor.isHostedMixModeEnabled())
+        return mHubHdr.valid && mHubHdr.spoken.isNotEmpty() ? mHubHdr.spoken : TRANS("Ping not known yet");
+
+    // Direct connections (no hub): each player's ping
+    StringArray parts;
+    const int npeers = processor.getNumberRemotePeers();
+    for (int i = 0; i < npeers; ++i) {
+        if (processor.isHubPeer(processor.getRemotePeerUserName(i))) continue;
+        SonobusAudioProcessor::LatencyInfo li;
+        const String who = processor.getRemotePeerShownName(i);
+        if (processor.getRemotePeerLatencyInfo(i, li))
+            parts.add(who + " " + TRANS("ping") + " " + String((int) lrintf(li.pingMs)) + " " + TRANS("milliseconds"));
+        else
+            parts.add(who + " " + TRANS("ping not known yet"));
+    }
+    if (parts.isEmpty()) return TRANS("No one else on the stage yet");
+    return parts.joinIntoString(", ") + ".";
 }
