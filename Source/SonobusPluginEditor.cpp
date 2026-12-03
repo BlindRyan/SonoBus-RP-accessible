@@ -3811,6 +3811,14 @@ bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
     mAltReleaseShouldAct = false; // reset alt check
     bool gotone = false;
 
+    // Ctrl+Alt+Shift+P: speak ping and latency. Also handled here, in case the key reaches the window without
+    // going through the command's key mapping.
+    if (key == KeyPress('p', ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier)
+        && !processor.getDisableKeyboardShortcuts()) {
+        commandManager.invokeDirectly(SonobusCommands::SpeakConnectionStatus, false);
+        return true;
+    }
+
     // Only plain T: don't trigger push-to-talk on Ctrl/Alt/Cmd + T, which screen readers
     // and other software use as their own shortcuts.
     const auto mods = ModifierKeys::getCurrentModifiers();
@@ -6655,7 +6663,7 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
                           TRANS("Popup"), 0);
             info.setActive(true);
             if (useKeybindings) {
-                info.addDefaultKeypress ('p', ModifierKeys::altModifier);
+                info.addDefaultKeypress ('p', ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier);
             }
             break;
         case SonobusCommands::ReadChatMessage1:
@@ -6933,9 +6941,14 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
             }
             break;
         case SonobusCommands::SpeakConnectionStatus:
-            if (mPeerContainer) {
-                mPeerContainer->updatePeerViews();   // fresh figures, not the last timer tick's
-                ScreenReaderAnnouncer::announce(this, mPeerContainer->getSpokenConnectionStatus(), true);
+            {
+                // A short wait, so the screen reader has finished with the key press before it speaks
+                Component::SafePointer<SonobusAudioProcessorEditor> safe(this);
+                Timer::callAfterDelay(250, [safe]() {
+                    if (safe == nullptr || ! safe->mPeerContainer) return;
+                    safe->mPeerContainer->updatePeerViews();   // fresh figures, not the last timer tick's
+                    ScreenReaderAnnouncer::announce(safe.getComponent(), safe->mPeerContainer->getSpokenConnectionStatus(), true);
+                });
             }
             break;
 
