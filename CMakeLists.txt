@@ -835,6 +835,11 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
+    Source/SonobusHubAccess.cpp
+    Source/SonobusHubAccess.h
+    Source/ScreenReaderAnnouncer.cpp
+    Source/ScreenReaderAnnouncer.h
+    Source/ScreenReaderWindows.cpp
 
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -921,7 +926,24 @@ endif()   # APPLE (hub target)
 
 # LINUX HUB — headless console build of the same hub (SonobusHubServer + Settings + web status page),
 # no JUCE GUI modules, no X11, same AOO sources. Target name SonoBusHub; the package installs it as sonobus-rp-hub.
-if (UNIX AND NOT APPLE)
+if (UNIX AND NOT APPLE AND SONOBUS_HUB_LINUX_GUI_TEST)
+# Local test only: the Windows hub's window on Linux, to check what screen readers get (focus walk, names)
+juce_add_gui_app(SonoBusHub PRODUCT_NAME "sonobus-rp-hub" COMPANY_NAME "Random Planet" VERSION "${SONOBUS_HUB_VERSION}")
+juce_add_binary_data(SonoBusHubData HEADER_NAME HubBinaryData.h NAMESPACE HubBinaryData SOURCES images/sonobus_hub_icon_mac_256.png)
+target_link_libraries(SonoBusHub PRIVATE SonoBusHubData)
+target_sources(SonoBusHub PRIVATE Source/SonobusHubMain.cpp Source/SonobusHubMainWindow.cpp Source/SonobusHubServer.cpp Source/SonobusHubSettings.cpp
+    Source/SonobusHubSupport.cpp Source/SonobusHubWeb.cpp Source/SonobusHubGeo.cpp Source/SonobusHubUpdater.cpp Source/SonobusHubDirectory.cpp
+    Source/SonobusHubLayout.cpp Source/SonobusHubRename.cpp Source/SonobusHubAccess.cpp Source/ScreenReaderAnnouncer.cpp
+    deps/aoo/lib/src/source.cpp deps/aoo/lib/src/sink.cpp deps/aoo/lib/src/common.cpp deps/aoo/lib/src/sync.cpp deps/aoo/lib/src/time.cpp
+    deps/aoo/lib/src/net_utils.cpp deps/aoo/lib/src/client.cpp deps/aoo/lib/src/server.cpp deps/aoo/lib/src/codec_opus.cpp deps/aoo/lib/src/codec_pcm.cpp
+    deps/aoo/deps/md5/md5.c deps/aoo/deps/oscpack/osc/OscOutboundPacketStream.cpp deps/aoo/deps/oscpack/osc/OscPrintReceivedElements.cpp
+    deps/aoo/deps/oscpack/osc/OscReceivedElements.cpp deps/aoo/deps/oscpack/osc/OscTypes.cpp)
+juce_generate_juce_header(SonoBusHub)
+target_include_directories(SonoBusHub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/aoo/lib ${CMAKE_CURRENT_SOURCE_DIR}/deps/aoo/deps)
+target_compile_definitions(SonoBusHub PRIVATE USE_CODEC_OPUS=1 AOO_TIMEFILTER_CHECK=0 AOO_STATIC SONOBUS_HUB_WEB_VERSION="${DISPLAY_VERSION}" SONOBUS_HUB_VERSION="${SONOBUS_HUB_VERSION}" SONOBUS_HUB_BUILD="${SONOBUS_HUB_BUILD}" SONOBUS_HUB_COMMIT="${SONOBUS_HUB_COMMIT}" SONOBUS_PLUS_BUILD="${SONOBUS_HUB_BUILD}" SONOBUS_PLUS_COMMIT="${SONOBUS_HUB_COMMIT}" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_link_libraries(SonoBusHub PRIVATE juce::juce_gui_extra juce::juce_gui_basics juce::juce_graphics juce::juce_events juce::juce_core juce::juce_data_structures juce::juce_cryptography juce::juce_recommended_config_flags opus pthread)
+set_target_properties(SonoBusHub PROPERTIES OUTPUT_NAME "sonobus-rp-hub")
+elseif (UNIX AND NOT APPLE)
 juce_add_console_app(SonoBusHub PRODUCT_NAME "sonobus-rp-hub" COMPANY_NAME "Random Planet")   # Random Planet
 target_sources(SonoBusHub PRIVATE
     Source/SonobusHubMain.cpp
@@ -1001,6 +1023,11 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
+    Source/SonobusHubAccess.cpp
+    Source/SonobusHubAccess.h
+    Source/ScreenReaderAnnouncer.cpp
+    Source/ScreenReaderAnnouncer.h
+    Source/ScreenReaderWindows.cpp
     Source/SonobusHubCompat.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -1033,6 +1060,11 @@ add_custom_command(TARGET SonoBusHub POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LICENSES-HUB.txt" "$<TARGET_FILE_DIR:SonoBusHub>/LICENSES-HUB.txt"
     COMMENT "Copying LICENSES-HUB.txt next to sonobus-rp-hub.exe")
 endif()   # Windows hub
+
+# Accessible build: the hub never offers Random Planet's regular hub as an update (it would remove the screen reader changes)
+if (SONOBUS_SCREENREADER_TEST_BUILD AND TARGET SonoBusHub)
+    target_compile_definitions(SonoBusHub PRIVATE SONOBUS_HUB_ACCESSIBLE=1)
+endif()
 
 # Auto-sign standalone app bundles after build, when the developer's signing script is present
 if (APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/sign_sonobus_apps.sh")

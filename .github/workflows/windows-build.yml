@@ -1,6 +1,6 @@
 name: Windows build
 
-# Builds the accessible SonoBus RP player for Windows (64-bit).
+# Builds the accessible SonoBus RP player and SonoBus RP Hub for Windows (64-bit).
 # Every build is kept as a download on the run's page. A build of the "accessibility" branch is
 # also published as a release: the accessible build's update check offers the newest release.
 # If a build fails, GitHub emails the repository owner (the usual "failed workflow" notice).
@@ -48,6 +48,9 @@ jobs:
       - name: Build the player
         run: cmake --build build --config Release --target SonoBus_Standalone --parallel
 
+      - name: Build the hub
+        run: cmake --build build --config Release --target SonoBusHub --parallel
+
       # The updater finds its own build stamp inside the program; refuse to publish a build without it.
       - name: Check the build stamp is in the program
         shell: pwsh
@@ -72,6 +75,21 @@ jobs:
           name: SonoBus-RP-Accessible-Windows
           path: SonoBus-RP-Accessible-Windows.zip
 
+      - name: Package the hub
+        shell: pwsh
+        run: |
+          $out = "SonoBus-RP-Hub-Accessible-Windows"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item "build/SonoBusHub_artefacts/Release/sonobus-rp-hub.exe" $out
+          Copy-Item "build/SonoBusHub_artefacts/Release/LICENSES-HUB.txt" $out -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+          Get-ChildItem $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonoBus-RP-Hub-Accessible-Windows
+          path: SonoBus-RP-Hub-Accessible-Windows.zip
+
       # The update check looks for a release whose tag is the build stamp and an asset named
       # sonobus-<stamp>-win.zip; the first line of the notes names the version. The same zip is also
       # attached as SonoBus-RP-Accessible-Windows.zip, so .../releases/latest/download/ always works.
@@ -88,8 +106,8 @@ jobs:
           SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
 
           This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ steps.stamp.outputs.commit }}).
-          To install: unzip it and run the program inside. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
+          To install: unzip it and run the program inside. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
-          gh release create $stamp "sonobus-$stamp-win.zip" SonoBus-RP-Accessible-Windows.zip --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
+          gh release create $stamp "sonobus-$stamp-win.zip" SonoBus-RP-Accessible-Windows.zip SonoBus-RP-Hub-Accessible-Windows.zip --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
 

@@ -192,6 +192,7 @@ void AlertWindow::addTextEditor (const String& name,
     addAndMakeVisible (ed);
     ed->setText (initialContents);
     ed->setCaretPosition (initialContents.length());
+    ed->setTitle (onScreenLabel.isNotEmpty() ? onScreenLabel : name);   // SonoBus RP: screen readers say what the field is for
     textboxNames.add (onScreenLabel);
 
     updateLayout (false);
@@ -228,6 +229,7 @@ void AlertWindow::addComboBox (const String& name,
 
     addAndMakeVisible (cb);
     cb->setSelectedItemIndex (0);
+    cb->setTitle (onScreenLabel.isNotEmpty() ? onScreenLabel : name);   // SonoBus RP: screen readers say what the choice is for
 
     comboBoxNames.add (onScreenLabel);
     updateLayout (false);
@@ -553,6 +555,15 @@ bool AlertWindow::keyPressed (const KeyPress& key)
         exitModalState (0);
         return true;
     }
+
+    // SonoBus RP: Space presses the button the keyboard is on, as screen reader users expect
+    if (key.isKeyCode (KeyPress::spaceKey) && ! key.getModifiers().isAnyModifierKeyDown())
+        for (auto* b : buttons)
+            if (b->hasKeyboardFocus (false))
+            {
+                b->triggerClick();
+                return true;
+            }
 
     if (key.isKeyCode (KeyPress::returnKey) && buttons.size() == 1)
     {

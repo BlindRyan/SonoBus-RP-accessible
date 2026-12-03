@@ -63,6 +63,12 @@ void HubUpdateCheck::checkOnce() {
     const char* const app = "sbplus-hub-linux";
     const char* const packageSuffix = ".tar.gz";
    #endif
+   #if SONOBUS_HUB_ACCESSIBLE
+    // The accessible build: Random Planet's regular hub would replace it with one screen readers can't use.
+    // New accessible hubs come from https://github.com/BlindRyan/SonoBus-RP-accessible/releases instead.
+    std::cout << "[HUB-UPDATE] accessible build: no update check against Random Planet's server\n";
+    return;
+   #endif
     const juce::String me(hubBuildId());
     juce::URL u(juce::String("https://randomplanet.com/rp-update.php?app=") + app + "&v=" + juce::URL::addEscapeChars(me, true)
                 + "&os=" + juce::URL::addEscapeChars(juce::SystemStats::getOperatingSystemName(), true)
