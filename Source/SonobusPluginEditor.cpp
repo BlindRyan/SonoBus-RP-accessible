@@ -3813,7 +3813,7 @@ bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
 
     // Ctrl+Alt+Shift+P: speak ping and latency. Also handled here, in case the key reaches the window without
     // going through the command's key mapping.
-    if (key == KeyPress('p', ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier)
+    if (key == KeyPress('p', ModifierKeys(ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier), 0)
         && !processor.getDisableKeyboardShortcuts()) {
         commandManager.invokeDirectly(SonobusCommands::SpeakConnectionStatus, false);
         return true;
