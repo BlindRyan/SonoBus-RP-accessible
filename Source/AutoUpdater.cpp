@@ -193,6 +193,8 @@ public:
         releaseNotesEditor.setMultiLine (true);
         releaseNotesEditor.setReadOnly (true);
         releaseNotesEditor.setText (releaseNotes);
+        releaseNotesEditor.setSelectAllWhenFocused (false);   // Tab in and read from the first line
+        releaseNotesEditor.setCaretPosition (0);
         addAndMakeVisible (releaseNotesEditor);
 
         addAndMakeVisible (chooseButton);
