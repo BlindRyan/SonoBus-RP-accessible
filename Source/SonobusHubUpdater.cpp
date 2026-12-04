@@ -100,8 +100,13 @@ void HubUpdateCheck::checkOnce() {
         // The release also carries the player: only the hub's own zip. GitHub gives the download address as
         // browser_download_url and the checksum as "digest": "sha256:<hex>".
         juce::ignoreUnused(packageSuffix);
+       #if JUCE_MAC
+        const juce::String ownZip = "SonoBus-RP-Hub-Accessible-Mac.zip";
+       #else
+        const juce::String ownZip = "SonoBus-RP-Hub-Accessible-Windows.zip";
+       #endif
         for (const auto& a : *assets)
-            if (auto* o = a.getDynamicObject(); o != nullptr && o->getProperty("name").toString() == "SonoBus-RP-Hub-Accessible-Windows.zip") {
+            if (auto* o = a.getDynamicObject(); o != nullptr && o->getProperty("name").toString() == ownZip) {
                 zip.url = o->getProperty("browser_download_url").toString();
                 zip.sha256 = o->getProperty("digest").toString().fromFirstOccurrenceOf("sha256:", false, true).trim();
                 zip.size = (juce::int64) o->getProperty("size");
@@ -270,11 +275,17 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
     if (!progress("Verifying signature...")) return R::fail("Cancelled");
     runTool({ "/usr/bin/codesign", "--verify", "--deep", "--strict", staged.getFullPathName() }, rc);
     if (rc != 0) return R::fail("Signature check failed");
+   #if SONOBUS_HUB_ACCESSIBLE
+    // The accessible build is not signed by Random Planet or notarized (it is signed for this Mac only): what it
+    // trusts is the checksum GitHub gives for the fork's release, so that checksum is required.
+    if (zip.sha256.isEmpty()) return R::fail("The update has no checksum");
+   #else
     const auto info = runTool({ "/usr/bin/codesign", "-dv", "--verbose=2", staged.getFullPathName() }, rc);
     if (!info.contains(juce::String("TeamIdentifier=") + kTeamId)) return R::fail("Not signed by Random Planet");
     const auto gate = runTool({ "/usr/sbin/spctl", "-a", "-t", "exec", "-vv", staged.getFullPathName() }, rc);
     const char* allow = std::getenv("SB_UPDATE_ALLOW_UNNOTARIZED");   // test only: dev builds are signed but not notarized
     if ((rc != 0 || !gate.contains("accepted")) && !(allow && allow[0] == '1')) return R::fail("Notarization check failed");
+   #endif
     if (plistValue(staged, "CFBundleIdentifier") != plistValue(current, "CFBundleIdentifier")) return R::fail("This download is a different app");
     const auto newBuild = plistValue(staged, "CFBundleVersion"), curBuild = plistValue(current, "CFBundleVersion");
     if (!buildIsNewer(curBuild, newBuild)) return R::fail("The download (" + newBuild + ") is not newer than this hub (" + curBuild + ")");

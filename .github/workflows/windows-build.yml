@@ -1,6 +1,7 @@
 name: Windows build
 
-# Builds the accessible SonoBus RP player and SonoBus RP Hub for Windows (64-bit).
+# Builds the accessible SonoBus RP player and SonoBus RP Hub for Windows (64-bit), and SonoBus RP Hub for Mac
+# (universal: Apple silicon and Intel).
 # Every build is kept as a download on the run's page. A build of the "accessibility" branch is
 # also published as a release: the accessible build's update check offers the newest release.
 # If a build fails, GitHub emails the repository owner (the usual "failed workflow" notice).
@@ -13,23 +14,33 @@ permissions:
   contents: write
 
 jobs:
+  # One build stamp for everything built from this commit: each program compares its own stamp with the
+  # newest release's tag to know whether there is an update.
+  stamp:
+    runs-on: ubuntu-latest
+    outputs:
+      stamp: ${{ steps.stamp.outputs.stamp }}
+      version: ${{ steps.stamp.outputs.version }}
+      commit: ${{ steps.stamp.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build stamp and version
+        id: stamp
+        run: |
+          stamp=$(date -u +%Y.%m.%d.%H%M)
+          ver=$(sed -n 's/^set(SONOBUS_PLUS_VERSION "\([^"]*\)").*/\1/p' CMakeLists.txt | head -1)
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "SonoBus RP $ver, build $stamp"
+
   windows:
+    needs: stamp
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-
-      - name: Build stamp and version
-        id: stamp
-        shell: pwsh
-        run: |
-          $stamp = (Get-Date).ToUniversalTime().ToString("yyyy.MM.dd.HHmm")
-          $ver = (Select-String -Path CMakeLists.txt -Pattern 'set\(SONOBUS_PLUS_VERSION "([^"]+)"\)').Matches[0].Groups[1].Value
-          "stamp=$stamp" >> $env:GITHUB_OUTPUT
-          "version=$ver" >> $env:GITHUB_OUTPUT
-          "commit=$((git rev-parse --short HEAD).Trim())" >> $env:GITHUB_OUTPUT
-          Write-Host "SonoBus RP $ver, build $stamp"
 
       - name: Get Steinberg's ASIO SDK (GPLv3)
         shell: pwsh
@@ -43,7 +54,7 @@ jobs:
           Move-Item $root (Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "asiosdk")
 
       - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON "-DSONOBUS_PLUS_BUILD=${{ steps.stamp.outputs.stamp }}" "-DSONOBUS_PLUS_COMMIT=${{ steps.stamp.outputs.commit }}" "-DSONOBUS_HUB_BUILD=${{ steps.stamp.outputs.stamp }}" "-DSONOBUS_HUB_COMMIT=${{ steps.stamp.outputs.commit }}"
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON "-DSONOBUS_PLUS_BUILD=${{ needs.stamp.outputs.stamp }}" "-DSONOBUS_PLUS_COMMIT=${{ needs.stamp.outputs.commit }}" "-DSONOBUS_HUB_BUILD=${{ needs.stamp.outputs.stamp }}" "-DSONOBUS_HUB_COMMIT=${{ needs.stamp.outputs.commit }}"
 
       - name: Build the player
         run: cmake --build build --config Release --target SonoBus_Standalone --parallel
@@ -55,7 +66,7 @@ jobs:
       - name: Check the build stamp is in the program
         shell: pwsh
         run: |
-          $stamp = "${{ steps.stamp.outputs.stamp }}"
+          $stamp = "${{ needs.stamp.outputs.stamp }}"
           $exe = "build/SonoBus_artefacts/Release/Standalone/SonoBus RP.exe"
           $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
           if (-not $text.Contains($stamp)) { throw "The program does not contain its build stamp $stamp" }
@@ -82,7 +93,7 @@ jobs:
           Start-Process -FilePath "build/SonoBusHub_artefacts/Release/sonobus-rp-hub.exe" -ArgumentList "--version" -RedirectStandardOutput hubversion.txt -NoNewWindow -Wait
           $out = Get-Content hubversion.txt -Raw
           Write-Host $out
-          if (-not $out.Contains("${{ steps.stamp.outputs.stamp }}")) { throw "The hub does not report its build stamp" }
+          if (-not $out.Contains("${{ needs.stamp.outputs.stamp }}")) { throw "The hub does not report its build stamp" }
 
       - name: Package the hub
         shell: pwsh
@@ -99,24 +110,88 @@ jobs:
           name: SonoBus-RP-Hub-Accessible-Windows
           path: SonoBus-RP-Hub-Accessible-Windows.zip
 
+  mac-hub:
+    needs: stamp
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSONOBUS_SCREENREADER_TEST_BUILD=ON "-DSONOBUS_HUB_BUILD=${{ needs.stamp.outputs.stamp }}" "-DSONOBUS_HUB_COMMIT=${{ needs.stamp.outputs.commit }}"
+
+      - name: Build the hub
+        run: cmake --build build --config Release --target SonoBusHub --parallel 4
+
+      # The Mac hub reads its build stamp from Info.plist (CFBundleVersion), as Random Planet's release scripts
+      # stamp it; the update compares it with the newest release's tag. Then the app is signed for running
+      # on any Mac (ad hoc: it is not notarized).
+      - name: Stamp, sign and package
+        run: |
+          app=$(find build -name "sonobus-rp-hub.app" -maxdepth 4 -type d | head -1)
+          echo "Built: $app"
+          plist="$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ needs.stamp.outputs.stamp }}" "$plist"
+          /usr/libexec/PlistBuddy -c "Add :SBPlusCommit string ${{ needs.stamp.outputs.commit }}" "$plist" || /usr/libexec/PlistBuddy -c "Set :SBPlusCommit ${{ needs.stamp.outputs.commit }}" "$plist"
+          mkdir -p out
+          ditto "$app" "out/SonoBus RP Hub.app"
+          codesign --force --deep --sign - "out/SonoBus RP Hub.app"
+          codesign --verify --deep --strict "out/SonoBus RP Hub.app"
+          lipo -info "out/SonoBus RP Hub.app/Contents/MacOS/sonobus-rp-hub"
+          v=$("out/SonoBus RP Hub.app/Contents/MacOS/sonobus-rp-hub" --version)
+          echo "$v"
+          case "$v" in *"${{ needs.stamp.outputs.stamp }}"*) ;; *) echo "The hub does not report its build stamp"; exit 1;; esac
+          ditto -c -k --keepParent "out/SonoBus RP Hub.app" SonoBus-RP-Hub-Accessible-Mac.zip
+          ls -l SonoBus-RP-Hub-Accessible-Mac.zip
+
+      # What VoiceOver is told at every Tab stop (the hub's own test aid); for reading in the log only.
+      - name: Tab stops and names
+        continue-on-error: true
+        run: |
+          home=$(mktemp -d)
+          HOME="$home" SB_HUB_FOCUSWALK="$PWD/focuswalk.txt" "out/SonoBus RP Hub.app/Contents/MacOS/sonobus-rp-hub" --group "Test Stage" > hubrun.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 40); do [ -s focuswalk.txt ] && break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          cat focuswalk.txt || tail -30 hubrun.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonoBus-RP-Hub-Accessible-Mac
+          path: SonoBus-RP-Hub-Accessible-Mac.zip
+
+  release:
+    needs: [stamp, windows, mac-hub]
+    # A Mac hub that failed to build doesn't hold back the Windows release
+    if: always() && github.ref == 'refs/heads/accessibility' && needs.windows.result == 'success'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
       # The update check looks for a release whose tag is the build stamp and an asset named
       # sonobus-<stamp>-win.zip; the first line of the notes names the version. The same zip is also
       # attached as SonoBus-RP-Accessible-Windows.zip, so .../releases/latest/download/ always works.
       - name: Publish the release
-        if: github.ref == 'refs/heads/accessibility'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $stamp = "${{ steps.stamp.outputs.stamp }}"
-          $ver = "${{ steps.stamp.outputs.version }}"
+          Get-ChildItem
+          $stamp = "${{ needs.stamp.outputs.stamp }}"
+          $ver = "${{ needs.stamp.outputs.version }}"
           Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
+          $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
+          if (Test-Path SonoBus-RP-Hub-Accessible-Mac.zip) { $files += "SonoBus-RP-Hub-Accessible-Mac.zip" } else { Write-Host "No Mac hub in this build" }
           $notes = @"
           SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
 
-          This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ steps.stamp.outputs.commit }}).
-          To install: unzip it and run the program inside. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
+          This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ needs.stamp.outputs.commit }}).
+          To install: unzip it and run the program inside. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. SonoBus-RP-Hub-Accessible-Mac.zip is the accessible SonoBus RP Hub for Mac (VoiceOver): unzip it and move SonoBus RP Hub to Applications. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
-          gh release create $stamp "sonobus-$stamp-win.zip" SonoBus-RP-Accessible-Windows.zip SonoBus-RP-Hub-Accessible-Windows.zip --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
+          gh release create $stamp @files --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
 
