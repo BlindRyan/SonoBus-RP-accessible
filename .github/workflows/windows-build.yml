@@ -161,14 +161,27 @@ jobs:
           name: SonoBus-RP-Hub-Accessible-Mac
           path: SonoBus-RP-Hub-Accessible-Mac.zip
 
+      # Adds the Mac hub to this build's release once the Windows job has published it (up to 40 minutes).
+      - name: Add to the release
+        if: github.ref == 'refs/heads/accessibility'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          stamp="${{ needs.stamp.outputs.stamp }}"
+          for i in $(seq 1 80); do gh release view "$stamp" > /dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$stamp" SonoBus-RP-Hub-Accessible-Mac.zip --clobber
+
+  # The Windows files are published as soon as they're built; the Mac hub adds its zip to the same release
+  # when it's ready (Mac runners can wait in a queue), so it never holds the Windows release back.
   release:
-    needs: [stamp, windows, mac-hub]
-    # A Mac hub that failed to build doesn't hold back the Windows release
-    if: always() && github.ref == 'refs/heads/accessibility' && needs.windows.result == 'success'
+    needs: [stamp, windows]
+    if: github.ref == 'refs/heads/accessibility'
     runs-on: windows-2022
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: SonoBus-RP-*-Windows
           merge-multiple: true
 
       # The update check looks for a release whose tag is the build stamp and an asset named
@@ -185,7 +198,6 @@ jobs:
           $ver = "${{ needs.stamp.outputs.version }}"
           Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
           $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
-          if (Test-Path SonoBus-RP-Hub-Accessible-Mac.zip) { $files += "SonoBus-RP-Hub-Accessible-Mac.zip" } else { Write-Host "No Mac hub in this build" }
           $notes = @"
           SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
 

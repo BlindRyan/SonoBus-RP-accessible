@@ -123,7 +123,12 @@ void HubUpdateCheck::checkOnce() {
    #if SONOBUS_HUB_ACCESSIBLE
     url = obj->getProperty("html_url").toString();   // the release page, for Download when it can't install itself
    #endif
+   #if SONOBUS_HUB_ACCESSIBLE
+    // A release without this system's hub (its build failed, or it's still being added) is not an update for it
+    const bool available = me.isNotEmpty() && buildIsNewer(me, latest) && zip.url.isNotEmpty();
+   #else
     const bool available = me.isNotEmpty() && buildIsNewer(me, latest);
+   #endif
     HubUpdateInfo info;
     if (available) {
         info.available = true;
