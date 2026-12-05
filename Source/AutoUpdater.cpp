@@ -193,6 +193,8 @@ public:
         releaseNotesEditor.setMultiLine (true);
         releaseNotesEditor.setReadOnly (true);
         releaseNotesEditor.setText (releaseNotes);
+        releaseNotesEditor.setSelectAllWhenFocused (false);   // Tab in and read from the first line
+        releaseNotesEditor.setCaretPosition (0);
         addAndMakeVisible (releaseNotesEditor);
 
         addAndMakeVisible (chooseButton);
@@ -215,6 +217,17 @@ public:
         appIcon = Drawable::createFromImageData (BinaryData::sonobus_logo_96_png,
                                                   BinaryData::sonobus_logo_96_pngSize);
         lookAndFeelChanged();
+
+        // Keyboard and screen readers: Tab moves through the notes and the buttons, and each says what it is
+        setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+        setWantsKeyboardFocus (false);
+        releaseNotesLabel.setAccessible (false);   // the notes field carries this name
+        releaseNotesEditor.setTitle (TRANS("Release notes"));
+        releaseNotesEditor.setExplicitFocusOrder (4);
+        installButton.setExplicitFocusOrder (1);
+        chooseButton.setExplicitFocusOrder (2);
+        cancelButton.setExplicitFocusOrder (3);
+        for (auto* b : { &installButton, &chooseButton, &cancelButton }) b->setWantsKeyboardFocus (true);
 
         setSize (560, 340);
     }
@@ -280,8 +293,23 @@ public:
 
         content->setParentWindow (dialog.get());
         dialog->enterModalState (true, nullptr, true);
+        dialog->setTitle (options.dialogTitle);
+        Component::SafePointer<UpdateDialog> safe (content);
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->focusNotes(); });
 
         return dialog;
+    }
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if (key == KeyPress::escapeKey) { exitModalStateWithResult (-1); return true; }
+        return false;
+    }
+
+    // The window opens with the keyboard on the notes, never on a button: a key typed as it appears must not install
+    void focusNotes()
+    {
+        releaseNotesEditor.grabKeyboardFocus();
     }
 
 private:

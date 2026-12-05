@@ -47,8 +47,8 @@ set(DISPLAY_VERSION "${PROJECT_VERSION}${BETA_VERSION_SUFFIX}")
 # Shown on the web page / About as "Hub 1.0.0 (build <commit>, <date>)". Bump here on hub releases.
 # Apple-style versioning — marketing version (CFBundleShortVersionString) + date build id
 # (CFBundleVersion, stamped by the release scripts as YYYY.MM.DD.HHMM). The updater keeps comparing the DATE build.
-set(SONOBUS_PLUS_VERSION "1.4.2")
-set(SONOBUS_HUB_VERSION "1.3.8")
+set(SONOBUS_PLUS_VERSION "1.4.3")
+set(SONOBUS_HUB_VERSION "1.3.9")
 # the client's date build id + source commit as compile-time defines for platforms
 # without an Info.plist (Windows/Linux). Mac bundles still read CFBundleVersion/SBPlusCommit stamped at release.
 #   -DSONOBUS_PLUS_BUILD=YYYY.MM.DD.HHMM[-dev]   (a build script passes the configure time)
@@ -304,6 +304,8 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
         Source/ChannelGroupsView.cpp
         Source/ChannelGroupsView.h
         Source/ChatView.cpp
+        Source/ScreenReaderAnnouncer.cpp
+        Source/ScreenReaderWindows.cpp
         Source/ChatView.h
         Source/CompressorView.h
         Source/ConnectView.cpp
@@ -348,6 +350,9 @@ function(sono_add_custom_plugin_target target_name product_name bundle_id format
         Source/SonoCallOutBox.h
         Source/SonoChoiceButton.cpp
         Source/SonoChoiceButton.h
+        Source/SonoAccessibility.cpp
+        Source/SonoAccessibilityWindows.cpp
+        Source/SonoAccessibility.h
         Source/SonoDrawableButton.cpp
         Source/SonoDrawableButton.h
         Source/SonoLookAndFeel.cpp
@@ -826,6 +831,11 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
+    Source/SonobusHubAccess.cpp
+    Source/SonobusHubAccess.h
+    Source/ScreenReaderAnnouncer.cpp
+    Source/ScreenReaderAnnouncer.h
+    Source/ScreenReaderWindows.cpp
 
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -992,6 +1002,11 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
     Source/SonobusHubWebIcon.h
+    Source/SonobusHubAccess.cpp
+    Source/SonobusHubAccess.h
+    Source/ScreenReaderAnnouncer.cpp
+    Source/ScreenReaderAnnouncer.h
+    Source/ScreenReaderWindows.cpp
     Source/SonobusHubCompat.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp

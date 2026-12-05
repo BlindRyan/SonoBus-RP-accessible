@@ -2,6 +2,7 @@
 // Copyright (C) 2020 Jesse Chappell
 // Modifications Copyright (C) 2026 Jason Buecker (Random Planet)
 
+#include "SonoAccessibility.h"
 #include "ChannelGroupsView.h"
 #include "SbTextFit.h"
 #include <cmath>
@@ -1081,6 +1082,7 @@ ChannelGroupsView::ChannelGroupsView(SonobusAudioProcessor& proc, bool peerMode,
     bgColor = Colour::fromFloatRGBA(0.025f, 0.06f, 0.055f, 1.0f);   // Very dark teal
 
     mInGainSlider     = std::make_unique<Slider>(Slider::LinearHorizontal,  Slider::TextBoxAbove);
+    mInGainSlider->setTitle(TRANS("Input gain"));
     mInGainSlider->setName("ingain");
     mInGainSlider->setSliderSnapsToMousePosition(processor.getSlidersSnapToMousePosition());
     mInGainSlider->setTextBoxIsEditable(true);
@@ -1335,6 +1337,9 @@ void ChannelGroupsView::resized()
 
 void ChannelGroupsView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
+    // also spoken, for screen readers
+    SonoAccessibility::announce(message);
+
     popTip.reset(new BubbleMessageComponent());
     popTip->setAllowedPlacement(BubbleComponent::above);
     
@@ -1390,6 +1395,7 @@ ChannelGroupView * ChannelGroupsView::createChannelGroupView(bool first)
     pvf->nameLabel->setMinimumHorizontalScale(1.0f);   // Never squish a long player name; the row widens instead
 
     pvf->nameEditor = std::make_unique<TextEditor>("name");
+    pvf->nameEditor->setTitle(TRANS("Channel name"));
     pvf->nameEditor->setFont(15 * SonoLookAndFeel::getFontScale());
     //pvf->nameEditor->setReadOnly(mPeerMode);
     auto edcb = [this,pvf]() {
@@ -1489,6 +1495,7 @@ ChannelGroupView * ChannelGroupsView::createChannelGroupView(bool first)
 
     
     pvf->levelSlider     = std::make_unique<Slider>(Slider::LinearHorizontal,  Slider::TextBoxRight);
+    pvf->levelSlider->setTitle(TRANS("Level"));
     pvf->levelSlider->setName("level");
     pvf->levelSlider->addListener(this);
 
@@ -1496,6 +1503,7 @@ ChannelGroupView * ChannelGroupsView::createChannelGroupView(bool first)
     pvf->levelSlider->setLookAndFeel(&pvf->sonoSliderLNF);
 
     pvf->monitorSlider     = std::make_unique<Slider>(Slider::RotaryHorizontalVerticalDrag,  Slider::TextBoxRight);
+    pvf->monitorSlider->setTitle(TRANS("Monitor level"));
     pvf->monitorSlider->setName("monitor");
     pvf->monitorSlider->addListener(this);
 
@@ -1601,6 +1609,7 @@ ChannelGroupView * ChannelGroupsView::createChannelGroupView(bool first)
 
 
     pvf->monoButton = std::make_unique<SonoDrawableButton>("", DrawableButton::ButtonStyle::ImageRightOfTextLabel);
+    pvf->monoButton->setTitle(TRANS("Mono or stereo"));
     pvf->monoButton->setForegroundImageRatio(0.1f);
     pvf->monoButton->setColour(SonoTextButton::outlineColourId, Colours::transparentBlack);
     pvf->monoButton->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.4, 0.35, 0.4, 0.7));
@@ -3580,6 +3589,11 @@ void ChannelGroupsView::updatePeerModeChannelViews(int specific)
 
     mMainChannelView->meter->setMeterSource (processor.getRemotePeerRecvMeterSource(mPeerIndex));
     mMainChannelView->meter->setSelectedChannel(0);
+    {   // one standard bar per channel of the player, however wide the meter's source is
+        int recvchans = processor.getRemotePeerRecvChannelCount(mPeerIndex);
+        if (recvchans <= 0 && processor.getRemotePeerInfoOnly(mPeerIndex)) recvchans = 2;
+        mMainChannelView->meter->setFixedNumChannels(jmax(1, recvchans));
+    }
 
     // A pan knob on the player's line for a mono player (its channel) and a stereo player (its pair, with the
     // width knob). A collapsed player with several instruments has a balance knob for its whole mix; expanded,

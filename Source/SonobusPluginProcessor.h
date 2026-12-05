@@ -390,6 +390,7 @@ public:
     std::atomic<uint32_t> mConnectStartMs { 0 };
     std::atomic<bool> mLaunchConnectRequested { false };
     std::atomic<bool> mLanHintPending { false };
+    std::atomic<bool> mLanHintAfterConnect { false };   // raised only when the public connect succeeds
     bool mLaunchRetryArmed = false;   // Hosted mode = UDP-peer only with the hub (see aoo iclient::set_peer_filter)
     String getHubPeerUsername() const { return mHubPeerUsername; }
     // The address the hub told us to share
@@ -718,7 +719,9 @@ public:
     // network path (hub -> us), so one value + one auto-mode flag applies uniformly to all remote peer sinks. The
     // per-peer setters above delegate here when HostedMix is enabled.
     void setUnifiedReceiveBufferTime(float bufferMs);
-    float getUnifiedReceiveBufferTime() const { return mUnifiedReceiveBufferMs; }
+    float getUnifiedReceiveBufferTime() const;     // on a hub stage: in whole blocks
+    float getReceiveBufferStepMs() const;          // one block of the received streams
+    float sbBlockAlignedMs(float ms) const;
     float getHostedFeedDepthMs() const;
     float sbRowLiveDepthMs(const RemotePeer * remote) const;   // One row's live sink depth (ms), -1 = none
     void setUnifiedReceiveAutoresizeBufferMode(AutoNetBufferMode flag);
@@ -1135,6 +1138,10 @@ public:
     bool getChatUseFixedWidthFont() const { return mChatUseFixedWidthFont; }
     void setChatFontSizeOffset(int offset) { mChatFontSizeOffset = offset;}
     int getChatFontSizeOffset() const { return mChatFontSizeOffset; }
+
+    // New chat messages are spoken by a screen reader (saved with the settings; user interface only)
+    void setChatAnnounceMessages(bool flag) { mChatAnnounceMessages = flag; }
+    bool getChatAnnounceMessages() const { return mChatAnnounceMessages; }
     Array<SBChatEvent, CriticalSection> & getAllChatEvents() { return mAllChatEvents; }
     // Chat belongs to one stage. The chat of other stages is kept aside in memory, never on disk.
     String sbChatStageKey() const;   // the stage new chat lines belong to, empty when in none
@@ -1460,7 +1467,6 @@ private:
     bool mChangingDefaultAudioCodecChangesAll = false;
     bool mChangingDefaultRecvAudioCodecChangesAll = false;
 
-    RangedAudioParameter * mDefaultAutoNetbufModeParam;
     RangedAudioParameter * mTempoParameter;
 
     int mUseSpecificUdpPort = 0;
@@ -1494,6 +1500,7 @@ private:
     bool mLastChatShown = false;
     bool mChatUseFixedWidthFont = false;
     int mChatFontSizeOffset = 0;
+    bool mChatAnnounceMessages = true;
     // chat message storage, thread-safe
     SBChatEventList mAllChatEvents;
     void sbChatSetStage(const String & key);
@@ -1847,8 +1854,6 @@ private:
     // Design intent: PCM 16-bit (index 8) is the default send format. Trades bandwidth (~1.5 Mbps/peer/dir stereo)
     // for zero codec delay and bit-exact-within-16-bit quality vs Opus 96k/ch (index 4 in stock SonoBus).
     int mDefaultAudioFormatIndex = 8;
-    
-    RangedAudioParameter * mDefaultAudioFormatParam;
 
 
 

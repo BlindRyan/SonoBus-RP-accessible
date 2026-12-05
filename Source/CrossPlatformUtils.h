@@ -12,6 +12,9 @@ void getSafeAreaInsets(void * component, float & top, float & bottom, float & le
 
 void disableAppNap();
 
+// Ends a system message box's own event loop when one is running. Returns true when there was one.
+bool sbEndNativeModalSession();
+
 #if JUCE_MAC
 #include <functional>
 // Ask macOS for microphone access BEFORE the audio device is opened.

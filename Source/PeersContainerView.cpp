@@ -2,6 +2,7 @@
 // Copyright (C) 2020 Jesse Chappell
 // Modifications Copyright (C) 2026 Jason Buecker (Random Planet)
 
+#include "SonoAccessibility.h"
 #include "PeersContainerView.h"
 #include "SbLatencyColours.h"
 #include "SbRateFormat.h"   // Bits everywhere, one rule with the hub
@@ -10,6 +11,16 @@
 #include <set>
 
 // Lines a text needs when wrapped at spaces into the given width (a word wider than the width counts once)
+static String sbFormatMs(float ms);
+
+// A receive-buffer slider moves in whole audio blocks and reads like the buffer label.
+static void sbSetBufferSliderStep(Slider& slider, double stepMs)
+{
+    if (stepMs <= 0.0 || std::abs(slider.getInterval() - stepMs) < 1.0e-6) return;
+    slider.textFromValueFunction = [](double v) { return sbFormatMs((float) v).upToLastOccurrenceOf(" ms", false, false); };
+    slider.setRange(0.0, 5000.0, stepMs);
+}
+
 static int sbWrappedLineCount(const Font& f, const String& text, float width)
 {
     if (text.isEmpty() || width <= 0.0f) return 1;
@@ -364,7 +375,7 @@ PeersContainerView::PeersContainerView(SonobusAudioProcessor& proc)
     mUnifiedBufferTimeSlider = std::make_unique<Slider>(Slider::LinearBar, Slider::TextBoxBelow);
     mUnifiedBufferTimeSlider->setName("unibuffer");
     mUnifiedBufferTimeSlider->setTitle(TRANS("Jitter Buffer (all players)"));
-    mUnifiedBufferTimeSlider->setRange(0, 5000, 1);
+    sbSetBufferSliderStep(*mUnifiedBufferTimeSlider, processor.getReceiveBufferStepMs());
     mUnifiedBufferTimeSlider->setTextValueSuffix(" ms");
     mUnifiedBufferTimeSlider->setSkewFactor(0.25);
     mUnifiedBufferTimeSlider->setDoubleClickReturnValue(true, 20.0);
@@ -378,6 +389,7 @@ PeersContainerView::PeersContainerView(SonobusAudioProcessor& proc)
     mUnifiedOptionsContainer->addAndMakeVisible(mUnifiedBufferTimeSlider.get());
 
     mUnifiedAutosizeButton = std::make_unique<SonoChoiceButton>();
+    mUnifiedAutosizeButton->setTitle(TRANS("Jitter buffer mode for all players"));
     mUnifiedAutosizeButton->addChoiceListener(this);
 #if SONOBUSPLUS_BUILD
     // Two choices. In hub mode every automatic mode runs the same adaptive receive buffer, so "Auto" is the hosted
@@ -553,6 +565,9 @@ void PeersContainerView::resized()
 
 void PeersContainerView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
+    // also spoken, for screen readers
+    SonoAccessibility::announce(message);
+
     popTip.reset(new BubbleMessageComponent());
     popTip->setAllowedPlacement(BubbleComponent::above);
     
@@ -607,6 +622,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     PeerViewInfo * pvf = new PeerViewInfo();
 
     pvf->addrLabel = std::make_unique<TextEditor>("addr");
+    pvf->addrLabel->setTitle(TRANS("Player address"));
     pvf->addrLabel->setJustification(Justification::centred);
     pvf->addrLabel->setColour(TextEditor::textColourId, dimTextColor);
     pvf->addrLabel->setColour(TextEditor::backgroundColourId, Colours::transparentBlack);
@@ -661,7 +677,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     pvf->bufferTimeSlider     = std::make_unique<Slider>(Slider::LinearBar,  Slider::TextBoxBelow);
     pvf->bufferTimeSlider->setName("buffer");
     pvf->bufferTimeSlider->setTitle(TRANS("Jitter Buffer"));
-    pvf->bufferTimeSlider->setRange(0, 5000, 1);
+    sbSetBufferSliderStep(*pvf->bufferTimeSlider, processor.getReceiveBufferStepMs());
     pvf->bufferTimeSlider->setTextValueSuffix(" ms");
     //pvf->bufferTimeSlider->getProperties().set ("noFill", true);
     pvf->bufferTimeSlider->setSkewFactor(0.25);
@@ -676,6 +692,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     pvf->bufferTimeSlider->addListener(this);
 
     pvf->autosizeButton = std::make_unique<SonoChoiceButton>();
+    pvf->autosizeButton->setTitle(TRANS("Jitter buffer mode"));
     pvf->autosizeButton->addChoiceListener(this);
     pvf->autosizeButton->addItem(TRANS("Manual"), SonobusAudioProcessor::AutoNetBufferModeOff);
     pvf->autosizeButton->addItem(TRANS("Auto Up"), SonobusAudioProcessor::AutoNetBufferModeAutoIncreaseOnly);
@@ -1883,6 +1900,10 @@ void PeersContainerView::updateLayout()
         int chcnt = processor.getRemotePeerRecvChannelCount(i);
         int meterwidth = kSbMeterPxPerChannel * jmax(1, chcnt);   // Same per-channel width as the main meters
         pvf->laidOutMeterChans = chcnt;   // UpdatePeerViews re-lays the row when this goes stale
+        // The row meter draws the player's channels only, one standard bar each, however wide its source is
+        pvf->recvMeter->setSelectedChannel(0);
+        pvf->recvMeter->setFixedNumChannels(jmax(1, chcnt));
+        pvf->recvMeter->tipFirstChannel = 0; pvf->recvMeter->tipNumChannels = jmax(1, chcnt);
         pvf->laidOutName = username_for_hide;   // the name column follows the names
 
         pvf->mainbox.items.clear();
@@ -2643,6 +2664,24 @@ void PeersContainerView::updatePeerViews(int specific)
                     mHubHdr.pingCol = haveSelf && hubconn && cRtt >= 0.0f ? pingcol(cRtt) : est;
                     mHubHdr.latCol = haveSelf && hubconn && delayMs >= 0.0f ? delaycol(delayMs) : est;
                     mHubHdr.linkCol = hubconn && ! linkSettling ? dropcol : mutedTextColor;
+                    {   // The same figures as a sentence, for the screen reader key
+                        auto spokenMs = [](const String& v) {
+                            if (v.startsWith("?")) return TRANS("not known yet");
+                            if (v.startsWith("~")) return TRANS("about") + " " + v.substring(1) + " " + TRANS("milliseconds");
+                            return v + " " + TRANS("milliseconds");
+                        };
+                        const String latVal = delayMs >= 0.0f ? (recvStr.startsWith("~") ? "~" : "") + String((int) std::lround(delayMs)) : String("?");
+                        String sp;
+                        if (! hubconn) sp << TRANS("Disconnected") << ". ";
+                        sp << TRANS("Ping") << " " << spokenMs(pingStr) << ". "
+                           << TRANS("Latency") << " " << spokenMs(latVal) << ". ";
+                        if (linkSettling) sp << TRANS("Link: settling");
+                        else sp << TRANS("Link") << ": " << String(recent) << " " << (recent == 1 ? TRANS("drop") : TRANS("drops")) << " " << TRANS("in the last minute");
+                        sp << ".";
+                        if (! haveSelf && hubconn) sp << " " << TRANS("Estimate: no report from the hub yet.");
+                        if (mHubHdr.rec.isNotEmpty()) sp << " " << mHubHdr.rec.replace(String::fromUTF8("\xe2\x97\x8f "), "").replace(TRANS("REC") + ":", TRANS("Recording") + ":") << ".";
+                        mHubHdr.spoken = sp;
+                    }
                     mHubHdr.valid = true;
                     fitHubHeader();
                 }
@@ -2698,6 +2737,7 @@ void PeersContainerView::updatePeerViews(int specific)
             }
 
             if (!mUnifiedBufferTimeSlider->isMouseButtonDown()) {
+                sbSetBufferSliderStep(*mUnifiedBufferTimeSlider, processor.getReceiveBufferStepMs());
                 mUnifiedBufferTimeSlider->setValue(unibufms, dontSendNotification);
             }
         }
@@ -3091,6 +3131,7 @@ void PeersContainerView::updatePeerViews(int specific)
 
 
         if (!pvf->bufferTimeSlider->isMouseButtonDown()) {
+            sbSetBufferSliderStep(*pvf->bufferTimeSlider, processor.getReceiveBufferStepMs());
             pvf->bufferTimeSlider->setValue(buftimeMs, dontSendNotification);
         }
 
@@ -3915,4 +3956,28 @@ void PeersContainerView::sliderValueChanged (Slider* slider)
        }
    }
 
+}
+
+String PeersContainerView::getSpokenConnectionStatus() const
+{
+    const bool inSession = processor.isConnectedToServer() && processor.getCurrentJoinedGroup().isNotEmpty();
+    if (! inSession) return TRANS("Not on a stage");
+
+    if (processor.isHostedMixModeEnabled())
+        return mHubHdr.valid && mHubHdr.spoken.isNotEmpty() ? mHubHdr.spoken : TRANS("Ping not known yet");
+
+    // Direct connections (no hub): each player's ping
+    StringArray parts;
+    const int npeers = processor.getNumberRemotePeers();
+    for (int i = 0; i < npeers; ++i) {
+        if (processor.isHubPeer(processor.getRemotePeerUserName(i))) continue;
+        SonobusAudioProcessor::LatencyInfo li;
+        const String who = processor.getRemotePeerShownName(i);
+        if (processor.getRemotePeerLatencyInfo(i, li))
+            parts.add(who + " " + TRANS("ping") + " " + String((int) lrintf(li.pingMs)) + " " + TRANS("milliseconds"));
+        else
+            parts.add(who + " " + TRANS("ping not known yet"));
+    }
+    if (parts.isEmpty()) return TRANS("No one else on the stage yet");
+    return parts.joinIntoString(", ") + ".";
 }

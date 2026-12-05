@@ -535,6 +535,29 @@ int main(int argc, char* argv[]) {
         if (!plc_on) setenv("SB_PLC_OFF", "1", 1);
         std::cout << "[HUB] concealment on hub sinks: " << (plc_on ? "ON" : "off (SB_PLC_OFF)") << "\n";
     }
+    // The hub's sinks refill a hold left short by a sender's skipped audio cycles and refine the clock lock over
+    // long windows; a player's sinks do not. Set in-process, before the first sink exists.
+    setenv("SB_HUB_SINKS", "1", 1);
+    std::cout << "[HUB] hub sinks: hold refill and long-window clock refine on (SB_AOO_LEVEL_RESTORE=0 / SB_AOO_DRIFT_REFINE=0 turn them off)\n";
+#if defined(_WIN32)
+    {   // With no window, Windows may slow this process down and hold its timer to the coarse system tick (power
+        // throttling); the block tick needs the fine timer in every mode, so opt out before any thread starts.
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+        auto optOut = [](ULONG what) {
+            PROCESS_POWER_THROTTLING_STATE st;
+            memset(&st, 0, sizeof(st));
+            st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            st.ControlMask = what;
+            st.StateMask = 0;
+            return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st)) != 0;
+        };
+        const bool speed = optOut(PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
+        const bool timer = optOut(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);   // Windows 11; refused on Windows 10
+        std::cout << "[HUB] power throttling off: speed " << (speed ? "yes" : "no") << ", timer " << (timer ? "yes" : "no (Windows 10: the timer is shared)") << "\n";
+    }
+#endif
 
     // ── Resolve settings: built-in defaults ← settings file ← CLI ──
     HubLaunchArgs a;            // member initializers = ship defaults

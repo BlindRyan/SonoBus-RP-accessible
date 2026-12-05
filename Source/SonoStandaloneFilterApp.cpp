@@ -1089,6 +1089,9 @@ public:
         DBG("Url handled from another instance: " << url);
         
         if (mainWindow.get() != nullptr && url.trim().isEmpty()) { mainWindow->toFront(true); return; }   // Plain second launch
+        // Only a stage link is handed on. Launch options belong to a fresh start: the running copy keeps its stage.
+        AooServerConnectionInfo linkInfo;
+        if (! sbStageLinkToConnInfo(url.trim().unquoted(), linkInfo)) return;
         if (mainWindow.get() != nullptr) {
             
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
@@ -1187,6 +1190,21 @@ public:
 
         appProperties.saveIfNeeded();
 
+       #if JUCE_MAC
+        // A system message box runs its own event loop. Stopping the app inside it would only close the box and
+        // leave the app running without its message queue, so the box goes first and the quit follows.
+        static int modalEndTries = 0;
+        if (modalEndTries < 20 && sbEndNativeModalSession()) {
+            ++modalEndTries;
+            Timer::callAfterDelay (100, []()
+            {
+                if (auto app = JUCEApplicationBase::getInstance())
+                    app->systemRequestedQuit();
+            });
+            return;
+        }
+        modalEndTries = 0;
+       #endif
         
         if (mainWindow.get() != nullptr) {
             if (auto * editor = mainWindow->getEditor()) {

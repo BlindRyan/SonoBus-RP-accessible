@@ -17,6 +17,7 @@ public:
     FocusTextEditor(const String & name = {}) : TextEditor(name) {}
 
     void focusGained (FocusChangeType) override;
+    bool keyPressed (const KeyPress & key) override;
     void paintOverChildren (Graphics&) override;
 
     // Text shown while empty; it wraps onto more lines instead of ending in "..."
@@ -27,6 +28,42 @@ public:
 
 private:
     Colour hintColour { 0x88bbbbbb };
+};
+
+class ChatView;
+
+// One chat message as a screen reader reads it
+struct AccessibleChatEntry
+{
+    String text;   // "Ann: hello there, 5:42 PM"
+    String url;    // first URL in the message, if any (Enter opens it)
+};
+
+// The chat messages as a list, one row per message, laid unseen over the chat text. Screen readers read
+// each row as the arrow keys reach it; the mouse still goes to the text underneath.
+class AccessibleChatList : public ListBox, public ListBoxModel
+{
+public:
+    AccessibleChatList(ChatView & owner, std::vector<AccessibleChatEntry> & entries);
+
+    int getNumRows() override;
+    void paintListBoxItem (int rowNumber, Graphics& g, int width, int height, bool rowIsSelected) override {}
+    String getNameForRow (int rowNumber) override;
+    void returnKeyPressed (int lastRowSelected) override;
+    void listBoxItemDoubleClicked (int row, const MouseEvent&) override { returnKeyPressed(row); }
+    void selectedRowsChanged (int lastRowSelected) override;
+
+    bool keyPressed (const KeyPress & key) override;
+    void paintOverChildren (Graphics& g) override;
+    void focusGained (FocusChangeType) override;
+    void focusLost (FocusChangeType) override { repaint(); }
+    void focusOfChildComponentChanged (FocusChangeType) override { repaint(); }
+
+    void entriesChanged(bool wasAtEnd);
+
+private:
+    ChatView & owner;
+    std::vector<AccessibleChatEntry> & entries;
 };
 
 class ChatView : public Component
@@ -51,6 +88,7 @@ public:
 
     bool haveNewSinceLastView() const;
     void setFocusToChat();
+    void setFocusToMessageDisplay();
 
     void setUseFixedWidthFont(bool flag);
 
@@ -66,9 +104,18 @@ public:
     void chatTabChanged (int tabindex);
     void chatTabRightClicked (int tabindex);
 
+    // Screen readers: speak the Nth most recent message (1 = newest)
+    void readRecentMessage(int nth);
+    void setAnnounceMessages(bool flag);
+    bool getAnnounceMessages() const;
+    void announce(const String & text, bool interrupt=false);
+
 protected:
 
     void processNewChatMessages(int index, int count);
+    void announceNewChatMessages(int index, int count);
+    String formatTimeForSpeech(const Time & when) const;
+    String spokenSender(const String & from) const;
     void commitChatMessage();
 
     void showMenu(bool show);
@@ -127,6 +174,8 @@ protected:
     std::unique_ptr<TabbedButtonBar> mChatTabs;
     std::unique_ptr<Component> mChatContainer;
     std::unique_ptr<TextEditor> mChatTextEditor;
+    std::vector<AccessibleChatEntry> mAccessibleEntries;
+    std::unique_ptr<AccessibleChatList> mAccessibleList;
     std::unique_ptr<FocusTextEditor> mChatSendTextEditor;
     std::unique_ptr<SonoDrawableButton> mMenuButton;
     std::unique_ptr<SonoDrawableButton> mCloseButton;
