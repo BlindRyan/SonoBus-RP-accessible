@@ -1435,7 +1435,6 @@ StatusPage::StatusPage() {
     linkLabel.setWantsKeyboardFocus(true);   // the link itself is read
     serverTotal.setWantsKeyboardFocus(true);
     for (auto* e : { &groupEditor, &messageEditor, &sessionPwEditor }) e->setHelpText(e->getTooltip());
-    copyLinkButton.onStateChange = nullptr;
     {
         auto prevClick = copyLinkButton.onClick;
         copyLinkButton.onClick = [this, prevClick]() { if (prevClick) prevClick(); hubSay(this, "Stage link copied"); };
@@ -2349,7 +2348,7 @@ struct SettingsPanel::Row : public juce::Component {
         }
         const juce::String tip(juce::CharPointer_UTF8(hub_settings::tipFor(key)));
         tipText = tip;
-        // Screen readers: each control is named after its row; the hover text is its help (JAWS: Insert+F1)
+        // Screen readers: each control is named after its row; the hover text is its help
         if (editor) { editor->setTitle(kind == StagePassword ? "New stage password" : label); editor->setHelpText(tip); }
         if (toggle) { toggle->setTitle(label); toggle->setHelpText(tip); }
         if (combo)  { combo->setTitle(label); combo->setHelpText(tip); }

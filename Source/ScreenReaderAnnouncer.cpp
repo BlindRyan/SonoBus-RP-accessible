@@ -10,10 +10,10 @@
 namespace ScreenReaderAnnouncer
 {
 
-// For testing only: SONO_FOCUS_LOG=1 also prints everything the app asks the screen reader to say.
+// Test aid: SB_FOCUS_LOG=1 also prints everything the app asks the screen reader to say
 static void logSpeech (const char* kind, const juce::String& text)
 {
-    static const bool on = juce::SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+    static const bool on = juce::SystemStats::getEnvironmentVariable ("SB_FOCUS_LOG", {}).isNotEmpty();
     if (on) std::cout << "SPEAK " << kind << " [" << text << "]" << std::endl;
 }
 

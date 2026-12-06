@@ -218,8 +218,7 @@ public:
                                                   BinaryData::sonobus_logo_96_pngSize);
         lookAndFeelChanged();
 
-        // Keyboard and screen readers: Tab moves through the buttons and the notes,
-        // and the notes field and buttons say what they are
+        // Keyboard and screen readers: Tab moves through the notes and the buttons, and each says what it is
         setFocusContainerType (FocusContainerType::keyboardFocusContainer);
         setWantsKeyboardFocus (false);
         releaseNotesLabel.setAccessible (false);   // the notes field carries this name
@@ -296,7 +295,7 @@ public:
         dialog->enterModalState (true, nullptr, true);
         dialog->setTitle (options.dialogTitle);
         Component::SafePointer<UpdateDialog> safe (content);
-        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->focusFirstButton(); });
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->focusNotes(); });
 
         return dialog;
     }
@@ -307,11 +306,10 @@ public:
         return false;
     }
 
-    // The first button, so the screen reader starts in the window and Enter works
-    void focusFirstButton()
+    // The window opens with the keyboard on the notes, never on a button: a key typed as it appears must not install
+    void focusNotes()
     {
-        Component* first = installButton.isVisible() ? (Component*) &installButton : (Component*) &chooseButton;
-        first->grabKeyboardFocus();
+        releaseNotesEditor.grabKeyboardFocus();
     }
 
 private:

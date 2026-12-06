@@ -497,7 +497,7 @@ publicGroupsListModel(this)
     mClearRecentsButton->addListener(this);
     mClearRecentsButton->setTextJustification(Justification::centred);
 
-    mRecentsListBox = std::make_unique<SonoAccessibility::SpeakingListBox>("recentslist", TRANS("No recent groups"));
+    mRecentsListBox = std::make_unique<SonoAccessibility::SpeakingListBox>("recentslist", TRANS("No recent stages"));
     mRecentsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
     mRecentsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
     mRecentsListBox->setColour (ListBox::textColourId, Colours::whitesmoke.withAlpha(0.8f));
@@ -3089,7 +3089,7 @@ void ConnectView::updateServerFieldsFromConnectionInfo()
 
 void ConnectView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
-    // pop tips are visual only; also speak them for screen reader users
+    // also spoken, for screen readers
     SonoAccessibility::announce(message);
 
     popTip.reset(new BubbleMessageComponent());

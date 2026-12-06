@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
-// Screen reader (JAWS / NVDA / VoiceOver) helpers for SonoBus.
+// Screen reader helpers for the player.
 
 #include "SonoAccessibility.h"
 #include <iostream>
@@ -104,9 +104,17 @@ KeyListener& spacePressesButton()
     return listener;
 }
 
+// Steps over components marked with noTabStopProperty
+static bool isNoTabStop (Component* c)
+{
+    return c != nullptr && c->getProperties().contains (noTabStopProperty);
+}
+
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)
 {
     auto* next = KeyboardFocusTraverser::getNextComponent (current);
+    for (int guard = 0; isNoTabStop (next) && guard < 8; ++guard)
+        next = KeyboardFocusTraverser::getNextComponent (next);
     nameLabelEditor (next);
     scrollIntoView (next);
     return next;
@@ -115,6 +123,8 @@ Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current
 Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* current)
 {
     auto* prev = KeyboardFocusTraverser::getPreviousComponent (current);
+    for (int guard = 0; isNoTabStop (prev) && guard < 8; ++guard)
+        prev = KeyboardFocusTraverser::getPreviousComponent (prev);
     nameLabelEditor (prev);
     scrollIntoView (prev);
     return prev;
@@ -141,9 +151,8 @@ namespace
         {
             scrollIntoView (focused);
 
-            // For testing only: SONO_FOCUS_LOG=1 prints what gets keyboard focus and what a
-            // screen reader would call it.
-            static const bool logFocus = SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+            // Test aid: SB_FOCUS_LOG=1 prints what gets keyboard focus and what a screen reader would call it
+            static const bool logFocus = SystemStats::getEnvironmentVariable ("SB_FOCUS_LOG", {}).isNotEmpty();
             if (logFocus && focused != nullptr)
             {
                 String spoken, role;
@@ -169,7 +178,7 @@ namespace
             }
         }
 
-        JUCE_DECLARE_SINGLETON (FocusScroller, false)   // JUCE 7: no _INLINE variant
+        JUCE_DECLARE_SINGLETON (FocusScroller, false)
     };
 
     JUCE_IMPLEMENT_SINGLETON (FocusScroller)
@@ -266,9 +275,7 @@ void installFocusScroller()
     FocusScroller::getInstance();
 }
 
-// Spoken announcements were switched off in SonoBus in 2021 (commit 682ed6e0, "reverted
-// accessibility announcements because of issues") with the much older JUCE 6.1 of the time.
-// They are all routed through here now, so if they misbehave they can be turned off in one place.
+// One switch for every spoken announcement
 static constexpr bool announcementsEnabled = true;
 
 void announce (const String& message, AccessibilityHandler::AnnouncementPriority priority)
@@ -277,10 +284,8 @@ void announce (const String& message, AccessibilityHandler::AnnouncementPriority
         return;
 
    #if JUCE_WINDOWS
-    // JUCE's postAnnouncement speaks with the separate Windows (SAPI) voice. Send a UI
-    // Automation notification instead, which JAWS, NVDA and Narrator speak in their own
-    // voice. It has to come from an accessible element: use the focused control, or the
-    // app's main window.
+    // A UI Automation notification, which screen readers speak in their own voice. It has to
+    // come from an accessible element: the focused control, or the app's main window.
     if (SonoAccessibilityWindows::isAvailable())
     {
         Component* source = Component::getCurrentlyFocusedComponent();

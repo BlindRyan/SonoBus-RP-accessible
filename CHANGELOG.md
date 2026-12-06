@@ -2,6 +2,22 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-05
+
+### SonoBus RP 1.4.3 (Mac, Linux, Windows beta)
+
+- New: screen reader access (JAWS, NVDA, Narrator and VoiceOver). Every button, field and knob has a name; the Connect window, Settings, the chat and the update window work from the keyboard; chat shortcuts, and a key that speaks your ping and latency on a stage. Written and tested by BlindRyan. Thank you!
+- Fixed: the level meters on player rows. A mono player showed two thin bars, and setting more outputs made every player's meter thinner. Each meter now shows one normal-width bar per channel that player sends.
+- Fixed: "Your hub is on this network" appeared when a hub restarted or a stage was stopped. It now appears only when the hub really is on your network and SonoBus RP cannot reach it there, as a line in the chat instead of a pop-up.
+- Fixed (Mac): opening SonoBus RP a second time while it was already running showed "Already in a stage" and could stop it from quitting normally. The running window now just comes to the front.
+- Fixed: you could stay unable to hear a player who joined after you until one of you rejoined.
+- Changed: the receive buffer slider moves in whole audio blocks (1.33, 2, 2.67 ms ...), and Manual now runs at exactly the value shown.
+
+### SonoBus RP Plugins 1.4.3 (Mac AU + VST3, Windows VST3 beta)
+
+- Removed old entries from the list of plugin parameters your DAW shows (Default Jitter Buffer Time, Def Auto Net Buffer Mode, Dynamic Resampling, Def Send Format, In Pan). They are not used by SonoBus RP's own controls.
+- The screen reader access and the fixes of SonoBus RP 1.4.3.
+
 ## 2026-12-02
 
 ### SonoBus RP 1.4.2

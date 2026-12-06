@@ -2962,8 +2962,10 @@ std::unique_ptr<AccessibilityHandler> Component::createAccessibilityHandler()
 
             // unnamed, and either can't take focus or holds other components (a container
             // such as a whole view that takes focus for its keys); a custom-drawn control
-            // with no children stays visible
-            if (c.getTitle().isEmpty() && c.getDescription().isEmpty()
+            // with no children stays visible. A focus container is never skipped: the
+            // controls inside it hang under it, and skipping it would hide them from the
+            // screen reader's own navigation.
+            if (c.getTitle().isEmpty() && c.getDescription().isEmpty() && ! c.isFocusContainer()
                 && (! c.getWantsKeyboardFocus() || c.getNumChildComponents() > 0))
                 state = state.withIgnored();
 

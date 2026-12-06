@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
 //
-// Windows-only screen reader speech for chat announcements.
+// Windows only: speech through the running screen reader, in its own voice.
+//  1. JAWS, when it is running: its COM automation object (ProgID "FreedomSci.JawsApi"), SayString.
+//  2. Otherwise: a UI Automation notification raised from the app's UIA provider.
+// Nothing is loaded or called when no screen reader runs.
 //
-// JUCE's AccessibilityHandler::postAnnouncement() on Windows speaks through a
-// separate SAPI voice instead of the user's screen reader, so JAWS users never
-// hear it. This file talks to the screen reader directly:
-//
-//  1. JAWS: if JAWS is running, use its COM automation object
-//     (ProgID "FreedomSci.JawsApi") and call SayString(text, flush).
-//  2. Everyone else (NVDA, Narrator, newer JAWS as a fallback): raise a UI
-//     Automation notification event from the app's UIA provider.
-//
-// Deliberately does not include JuceHeader.h, so windows.h can be used freely.
+// Kept free of JuceHeader.h so <windows.h> can be included.
 
 #ifdef _WIN32
 
@@ -33,10 +27,11 @@ namespace
         return FindWindowW (L"JFWUI2", nullptr) != nullptr;
     }
 
+    IDispatch* jaws = nullptr;
+    bool triedAndFailed = false;
+
     IDispatch* getJawsApi()
     {
-        static IDispatch* jaws = nullptr;
-        static bool triedAndFailed = false;
 
         if (jaws != nullptr || triedAndFailed)
             return jaws;
@@ -62,8 +57,7 @@ namespace
         if (! isJawsRunning())
             return false;
 
-        IDispatch* jaws = getJawsApi();
-        if (jaws == nullptr)
+        if (getJawsApi() == nullptr)
             return false;
 
         static DISPID sayStringId = DISPID_UNKNOWN;
@@ -98,9 +92,10 @@ namespace
         SysFreeString (bstr);
 
         if (FAILED (hr)) {
-            // JAWS was probably restarted, drop the stale object so we reconnect next time
+            // JAWS was probably restarted: connect again next time. The old object is left alone
+            // rather than released into a server that may be gone.
             sayStringId = DISPID_UNKNOWN;
-            // (intentionally leaking the old pointer rather than risking a call into a dead server)
+            jaws = nullptr;
             return false;
         }
 

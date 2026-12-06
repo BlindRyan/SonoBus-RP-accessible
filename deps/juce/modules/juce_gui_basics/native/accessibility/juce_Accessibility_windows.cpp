@@ -287,7 +287,7 @@ namespace SonoScreenReaderSpeech
         VariantClear (&result);
         SysFreeString (bstr);
 
-        if (FAILED (hr)) { sayString = DISPID_UNKNOWN; return false; }
+        if (FAILED (hr)) { sayString = DISPID_UNKNOWN; jaws = nullptr; return false; }   // screen reader restarted: connect again next time
         return true;
     }
 

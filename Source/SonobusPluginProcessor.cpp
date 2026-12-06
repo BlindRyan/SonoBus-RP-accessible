@@ -1271,18 +1271,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
                                           [](float v, int maxlen) -> String { return Decibels::toString(Decibels::gainToDecibels(v), 1); }, 
                                           [](const String& s) -> float { return Decibels::decibelsToGain(s.getFloatValue()); }),
 
-    std::make_unique<AudioParameterFloat>(ParameterID(paramInMonitorMonoPan, 1),     TRANS ("In Pan"),    NormalisableRange<float>(-1.0, 1.0, 0.0), mInMonMonoPan.get(), "", AudioProcessorParameter::genericParameter,
-                                          [](float v, int maxlen) -> String { if (fabs(v) < 0.01) return TRANS("C"); return String((int)rint(abs(v*100.0f))) + ((v > 0 ? "% R" : "% L")) ; },
-                                          [](const String& s) -> float { return s.getFloatValue()*1e-2f; }),
-
-    std::make_unique<AudioParameterFloat>(ParameterID(paramInMonitorPan1, 1),     TRANS ("In Pan 1"),    NormalisableRange<float>(-1.0, 1.0, 0.0), mInMonPan1.get(), "", AudioProcessorParameter::genericParameter,
-                                          [](float v, int maxlen) -> String { if (fabs(v) < 0.01) return TRANS("C"); return String((int)rint(abs(v*100.0f))) + ((v > 0 ? "% R" : "% L")) ; },
-                                          [](const String& s) -> float { return s.getFloatValue()*1e-2f; }),
-
-    std::make_unique<AudioParameterFloat>(ParameterID(paramInMonitorPan2, 1),     TRANS ("In Pan 2"),    NormalisableRange<float>(-1.0, 1.0, 0.0), mInMonPan2.get(), "", AudioProcessorParameter::genericParameter,
-                                          [](float v, int maxlen) -> String { if (fabs(v) < 0.01) return TRANS("C"); return String((int)rint(abs(v*100.0f))) + ((v > 0 ? "% R" : "% L")) ; },
-                                          [](const String& s) -> float { return s.getFloatValue()*1e-2f; }),
-
     std::make_unique<AudioParameterFloat>(ParameterID(paramDry, 1),     TRANS ("Dry Level"),    NormalisableRange<float>(0.0,    1.0, 0.0, 0.5), JUCEApplicationBase::isStandaloneApp() ? mDry.get() : 1.0f, "", AudioProcessorParameter::genericParameter,
                                           [](float v, int maxlen) -> String { return Decibels::toString(Decibels::gainToDecibels(v), 1); }, 
                                           [](const String& s) -> float { return Decibels::decibelsToGain(s.getFloatValue()); }),
@@ -1291,9 +1279,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
                                           [](float v, int maxlen) -> String { return Decibels::toString(Decibels::gainToDecibels(v), 1); }, 
                                           [](const String& s) -> float { return Decibels::decibelsToGain(s.getFloatValue()); }),
 
-    std::make_unique<AudioParameterFloat>(ParameterID(paramDefaultNetbufMs, 1),     TRANS ("Default Jitter Buffer Time"),    NormalisableRange<float>(0.0, mMaxBufferTime.get(), 0.001, 0.5), mBufferTime.get(), "", AudioProcessorParameter::genericParameter,
-                                          [](float v, int maxlen) -> String { return String(v*1000.0) + " ms"; }, 
-                                          [](const String& s) -> float { return s.getFloatValue()*1e-3f; }),
     std::make_unique<AudioParameterChoice>(ParameterID(paramSendChannels, 1), TRANS ("Send Channels"), StringArray({ "Match # Inputs", "Send Mono", "Send Stereo"}), JUCEApplicationBase::isStandaloneApp() ? mSendChannels.get() : 0),
 
     std::make_unique<AudioParameterBool>(ParameterID(paramMetEnabled, 1), TRANS ("Metronome Enabled"), mMetEnabled.get()),
@@ -1331,10 +1316,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     std::make_unique<AudioParameterBool>(ParameterID(paramMainInMute, 1), TRANS ("Main In Mute"), mMainInMute.get()),
     std::make_unique<AudioParameterBool>(ParameterID(paramMainMonitorSolo, 1), TRANS ("Main Monitor Solo"), mMainMonitorSolo.get()),
 
-    std::make_unique<AudioParameterChoice>(ParameterID(paramDefaultAutoNetbuf, 1), TRANS ("Def Auto Net Buffer Mode"), StringArray({ "Off", "Auto-Increase", "Auto-Full", "Initial-Auto"}), defaultAutoNetbufMode),
-
-    std::make_unique<AudioParameterInt>(ParameterID(paramDefaultSendQual, 1), TRANS ("Def Send Format"), 0, 14, mDefaultAudioFormatIndex),
-    std::make_unique<AudioParameterBool>(ParameterID(paramDynamicResampling, 1), TRANS ("Dynamic Resampling"), mDynamicResampling.get()),
     std::make_unique<AudioParameterBool>(ParameterID(paramAutoReconnectLast, 1), TRANS ("Reconnect Last"), mAutoReconnectLast.get()),
     std::make_unique<AudioParameterFloat>(ParameterID(paramDefaultPeerLevel, 1),     TRANS ("Default User Level"),    NormalisableRange<float>(0.0,    1.0, 0.0, 0.5), mDefUserLevel.get(), "", AudioProcessorParameter::genericParameter,
                                           [](float v, int maxlen) -> String { return Decibels::toString(Decibels::gainToDecibels(v), 1); },
@@ -1359,12 +1340,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     mState.addParameterListener (paramInGain, this);
     mState.addParameterListener (paramDry, this);
     mState.addParameterListener (paramWet, this);
-    mState.addParameterListener (paramInMonitorMonoPan, this);
-    mState.addParameterListener (paramInMonitorPan1, this);
-    mState.addParameterListener (paramInMonitorPan2, this);
-    mState.addParameterListener (paramDefaultAutoNetbuf, this);
-    mState.addParameterListener (paramDefaultNetbufMs, this);
-    mState.addParameterListener (paramDefaultSendQual, this);
     mState.addParameterListener (paramMainSendMute, this);
     mState.addParameterListener (paramMainRecvMute, this);
     mState.addParameterListener (paramMetEnabled, this);
@@ -1382,7 +1357,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     mState.addParameterListener (paramMainReverbPreDelay, this);
     mState.addParameterListener (paramMainReverbModel, this);
     mState.addParameterListener (paramSendChannels, this);
-    mState.addParameterListener (paramDynamicResampling, this);
     mState.addParameterListener (paramAutoReconnectLast, this);
     mState.addParameterListener (paramMainInMute, this);
     mState.addParameterListener (paramMainMonitorSolo, this);
@@ -1439,8 +1413,6 @@ mState (*this, &mUndoManager, "SonoBusAoO",
 
     initFormats();
     
-    mDefaultAutoNetbufModeParam = mState.getParameter(paramDefaultAutoNetbuf);
-    mDefaultAudioFormatParam = mState.getParameter(paramDefaultSendQual);
 
     const bool isplugin = !JUCEApplicationBase::isStandaloneApp();
     if (isplugin) {
@@ -1584,8 +1556,8 @@ void SonobusAudioProcessor::maybeStartNetbufLogger()
     if (forceDynResamp >= 0) {
         const bool want = forceDynResamp != 0;
         sbAfter(8000, [this, want]() {
-            mState.getParameter(paramDynamicResampling)
-                 ->setValueNotifyingHost(want ? 1.0f : 0.0f);
+            mDynamicResampling = want;
+            updateDynamicResampling();
             DBG("SB_DYNRESAMP forced to " << (int)want);
         });
     }
@@ -2294,10 +2266,13 @@ bool SonobusAudioProcessor::connectToServer(const String & hostAsAsked, int port
 
     // A hub at this site that told us its local address earlier: go there directly when it answers
     mRouteTypedKey = hostAsAsked + ":" + String(portAsAsked);
+    bool hubSaysSameSite = false;
+    mLanHintAfterConnect = false;
     {   // Ask first: at the hub's own site the very first join already takes the local network
         String askHost; int askPort = 0; bool answered = false; int askMaxChannels = -1;
         const bool told = sbAskHubForLanAddress(hostAsAsked, portAsAsked, askHost, askPort, answered, askMaxChannels);
         mStageMaxChannels = jmax(0, askMaxChannels);
+        hubSaysSameSite = told;
         sbLanRoutesLoad();
         bool changed = false;
         {
@@ -2327,7 +2302,9 @@ bool SonobusAudioProcessor::connectToServer(const String & hostAsAsked, int port
         if (sbLanRouteFor(hostAsAsked, portAsAsked, lanHost, lanPort)) {
             StreamingSocket probe;
             if (probe.connect(lanHost, lanPort, 300)) { host = lanHost; port = lanPort; }
-            else mLanHintPending = true;   // at the hub's site, but the local address does not answer
+            // The hub answered just now and is at this site, but its local address does not answer: worth a hint
+            // once the connect through the public address succeeds. Never while rejoining after the hub went away.
+            else mLanHintAfterConnect = hubSaysSameSite && ! mRecoveringFromServerLoss;
             probe.close();
             if (sbDiagOn()) fprintf(stderr, "[SB-LANROUTE] %s -> %s:%d %s\n", mRouteTypedKey.toRawUTF8(), lanHost.toRawUTF8(), lanPort,
                                     host == lanHost ? "(local)" : "(no answer: public address)");
@@ -9516,7 +9493,12 @@ void SonobusAudioProcessor::setDefaultAudioCodecFormat(int formatIndex)
 {
     if (formatIndex < mAudioFormats.size() && formatIndex >= 0) {
         mDefaultAudioFormatIndex = formatIndex;
-        mDefaultAudioFormatParam->setValueNotifyingHost(mDefaultAudioFormatParam->convertTo0to1(mDefaultAudioFormatIndex));
+
+        if (mChangingDefaultAudioCodecChangesAll) {
+            for (int i=0; i < getNumberRemotePeers(); ++i) {
+                setRemotePeerAudioCodecFormat(i, mDefaultAudioFormatIndex);
+            }
+        }
     }
     
 }
@@ -9525,7 +9507,6 @@ void SonobusAudioProcessor::setDefaultAudioCodecFormat(int formatIndex)
 void SonobusAudioProcessor::setDefaultAutoresizeBufferMode(AutoNetBufferMode flag)
 {
     defaultAutoNetbufMode = flag;
-    mDefaultAutoNetbufModeParam->setValueNotifyingHost(mDefaultAutoNetbufModeParam->convertTo0to1(defaultAutoNetbufMode));
 
 }
 
@@ -13679,6 +13660,7 @@ int32_t SonobusAudioProcessor::handleClientEvents(const aoo_event ** events, int
 
             if (e->result > 0){
                 DBG("Connected to server!");
+                if (mLanHintAfterConnect.exchange(false)) mLanHintPending = true;
                 mAutoFirstFailMs = 0.0;
                 mIsConnectedToServer = true;
                 mSessionConnectionStamp = Time::getMillisecondCounterHiRes();
@@ -15768,6 +15750,7 @@ void SonobusAudioProcessor::setUnifiedReceiveBufferTime(float bufferMs)
     if (mUnifiedReceiveAutoMode == AutoNetBufferModeMeasureCommitPin) {
         bufferMs = jmax(bufferMs, mMcpPinFloorMs);
     }
+    if (isHostedMixModeEnabled()) bufferMs = sbBlockAlignedMs(bufferMs);   // the buffer is counted in whole blocks
     mUnifiedReceiveBufferMs = bufferMs;
     // A manual unified set invalidates any committed
     // measure-commit pin (per-peer MEASURE restart happens in
@@ -15957,6 +15940,39 @@ float SonobusAudioProcessor::sbRowLiveDepthMs(const RemotePeer * remote) const
     return -1.0f;
 }
 
+// One block of the received streams, in ms: the step of the receive buffer.
+float SonobusAudioProcessor::getReceiveBufferStepMs() const
+{
+    const double sr = getSampleRate() > 0 ? getSampleRate() : 48000.0;
+    if (! isHostedMixModeEnabled()) return (float) (1000.0 * jmax(1, currSamplesPerBlock) / sr);
+    {
+        const ScopedReadLock sl (mCoreLock);
+        for (int i = 0; i < mRemotePeers.size(); ++i) {
+            RemotePeer * remote = mRemotePeers.getUnchecked(i);
+            if (!remote || !remote->relayedViaHub || remote->infoOnly || !remote->oursink || !remote->endpoint || remote->remoteSourceId == AOO_ID_NONE) continue;
+            aoo_format_storage f{};
+            if (remote->oursink->get_source_format(remote->endpoint, remote->remoteSourceId, f) > 0
+                && f.header.blocksize > 0 && f.header.samplerate > 0) {
+                return (float) (1000.0 * f.header.blocksize / f.header.samplerate);
+            }
+        }
+    }
+    return (float) (1000.0 * 32 / sr);   // a hub stage runs 32-sample blocks
+}
+
+// The whole number of blocks that holds the given time, in ms.
+float SonobusAudioProcessor::sbBlockAlignedMs(float ms) const
+{
+    const float step = getReceiveBufferStepMs();
+    if (step <= 0.0f) return ms;
+    return step * (float) jmax(1, (int) std::ceil(ms / step - 0.01f));
+}
+
+float SonobusAudioProcessor::getUnifiedReceiveBufferTime() const
+{
+    return isHostedMixModeEnabled() ? sbBlockAlignedMs(mUnifiedReceiveBufferMs) : mUnifiedReceiveBufferMs;
+}
+
 float SonobusAudioProcessor::getHostedFeedDepthMs() const
 {
     const ScopedReadLock sl (mCoreLock);
@@ -15984,13 +16000,20 @@ float SonobusAudioProcessor::getHostedFeedDepthMs() const
 float SonobusAudioProcessor::applyPeerSinkBufferMs(RemotePeer * peer, float bufferMs, bool auxSinks)
 {
     bufferMs = jmax(bufferMs, sbHostedManualPin() ? sbHostedManualFloorMs() : peerBufferFloorMs(peer));
-    peer->buffertimeMs = bufferMs;
     if (sbHostedManualPin()) {
-        // Manual — clear iso + adaptive so the sink honours the ms request below (both idempotent)
-        int32_t z = 0;
-        peer->oursink->set_option(aoo_opt_iso_blocks, AOO_ARG(z));
+        // Manual: the depth is pinned in whole blocks, exactly as shown. The sink's ms request is whole
+        // milliseconds only and cannot hold a value like 2.67 ms.
+        const float step = getReceiveBufferStepMs();
+        int32_t z = 0, n = jmax(1, (int) std::ceil(bufferMs / step - 0.01f));
+        bufferMs = n * step;
         peer->oursink->set_option(aoo_opt_adapt, AOO_ARG(z));
+        peer->oursink->set_option(aoo_opt_iso_blocks, AOO_ARG(n));
     }
+    else if (! sbIsoPeer(peer)) {
+        int32_t z = 0;
+        peer->oursink->set_option(aoo_opt_iso_blocks, AOO_ARG(z));   // leaving Manual releases the pin
+    }
+    peer->buffertimeMs = bufferMs;
     if (sbIsoPeer(peer)) {
         int32_t n = sbIsoBlocksFor(peer);
         peer->oursink->set_option(aoo_opt_iso_blocks, AOO_ARG(n));   // idempotent; before the ms set so the first rebuild already sees iso
@@ -17149,9 +17172,9 @@ SonobusAudioProcessor::RemotePeer * SonobusAudioProcessor::doAddRemotePeerIfNece
         
         retpeer->workBuffer.setSize(2, currSamplesPerBlock, false, false, true);
 
-        int outchannels = getMainBusNumOutputChannels();
-        
-        retpeer->recvMeterSource.resize (outchannels, meterRmsWindow);
+        // The row meter shows the player's own channels, whatever this app's output count is. It grows when the
+        // stream's format arrives.
+        retpeer->recvMeterSource.resize (jlimit(2, (int) MAX_PANNERS, retpeer->recvChannels), meterRmsWindow);
         retpeer->sendMeterSource.resize (retpeer->sendChannels, meterRmsWindow);
 
         retpeer->sendAllow = !mMainSendMute.get();
@@ -17843,10 +17866,6 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
     else if (parameterID == paramMetEnabled) {
         mMetEnabled = newValue > 0;
     }
-    else if (parameterID == paramDynamicResampling) {
-        mDynamicResampling = newValue > 0;
-        updateDynamicResampling();
-    }
     else if (parameterID == paramAutoReconnectLast) {
         mAutoReconnectLast = newValue > 0;
     }
@@ -18088,37 +18107,6 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
     }
     else if (parameterID == paramWet) {
         mWet = newValue;
-    }
-    else if (parameterID == paramInMonitorMonoPan) {
-        // old one
-        mInMonMonoPan = newValue;
-        mInputChannelGroups[0].params.pan[0] = newValue; // XXX
-    }
-    else if (parameterID == paramInMonitorPan1) {
-        // old one
-        mInMonPan1 = newValue;
-        mInputChannelGroups[0].params.panStereo[0] = newValue;
-    }
-    else if (parameterID == paramInMonitorPan2) {
-        // old one
-        mInMonPan2 = newValue;
-        mInputChannelGroups[0].params.panStereo[1] = newValue;
-    }
-    else if (parameterID == paramDefaultSendQual) {
-        mDefaultAudioFormatIndex = (int) newValue;
-        
-        if (mChangingDefaultAudioCodecChangesAll) {
-            for (int i=0; i < getNumberRemotePeers(); ++i) {
-                setRemotePeerAudioCodecFormat(i, mDefaultAudioFormatIndex);
-            }
-        }
-        
-    }
-    else if (parameterID == paramDefaultNetbufMs) {
-        mBufferTime = newValue;
-    }
-    else if (parameterID == paramDefaultAutoNetbuf) {
-        defaultAutoNetbufMode = (int) newValue;
     }
 
 }
@@ -20321,6 +20309,35 @@ void SonobusAudioProcessor::VideoLinkInfo::setFromValueTree(const ValueTree & it
 }
 
 
+// A value kept in the saved state under a parameter-style entry, without being a host parameter.
+static ValueTree sbFindStateOnlyEntry(const ValueTree& state, const String& paramId)
+{
+    for (int i = state.getNumChildren() - 1; i >= 0; --i) {
+        ValueTree child = state.getChild(i);
+        if (child.hasType("PARAM") && child.getProperty("id").toString() == paramId) return child;
+    }
+    return {};
+}
+
+static void sbSetStateOnlyValue(ValueTree& state, const String& paramId, const var& value)
+{
+    ValueTree entry = sbFindStateOnlyEntry(state, paramId);
+    if (! entry.isValid()) {
+        entry = ValueTree("PARAM");
+        entry.setProperty("id", paramId, nullptr);
+        state.appendChild(entry, nullptr);
+    }
+    entry.setProperty("value", value, nullptr);
+}
+
+static bool sbGetStateOnlyValue(const ValueTree& state, const String& paramId, var& value)
+{
+    ValueTree entry = sbFindStateOnlyEntry(state, paramId);
+    if (! entry.isValid() || ! entry.hasProperty("value")) return false;
+    value = entry.getProperty("value");
+    return true;
+}
+
 void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData, bool includecache, bool includeInputGroups, bool xmlformat)
 {
     // You should use this method to store your parameters in the memory block.
@@ -20329,6 +20346,12 @@ void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData
     MemoryOutputStream stream(destData, false);
 
     auto tempstate = mState.copyState();
+
+    // Settings that are not host parameters keep their place in the saved state.
+    sbSetStateOnlyValue(tempstate, paramDefaultNetbufMs, (float) mBufferTime.get());
+    sbSetStateOnlyValue(tempstate, paramDefaultAutoNetbuf, defaultAutoNetbufMode);
+    sbSetStateOnlyValue(tempstate, paramDefaultSendQual, mDefaultAudioFormatIndex);
+    sbSetStateOnlyValue(tempstate, paramDynamicResampling, mDynamicResampling.get() ? 1 : 0);
 
     ValueTree recentsTree = tempstate.getOrCreateChildWithName(recentsCollectionKey, nullptr);
 
@@ -20580,6 +20603,21 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
         }
 
         DBG("SETSTATE: " << mState.state.toXmlString());
+
+        // Settings that are not host parameters are read straight from the saved state.
+        {
+            var v;
+            if (sbGetStateOnlyValue(mState.state, paramDefaultNetbufMs, v))
+                mBufferTime = jlimit(0.0, mMaxBufferTime.get(), (double) v);
+            if (sbGetStateOnlyValue(mState.state, paramDefaultAutoNetbuf, v))
+                defaultAutoNetbufMode = jlimit(0, 3, (int) v);
+            if (sbGetStateOnlyValue(mState.state, paramDefaultSendQual, v))
+                setDefaultAudioCodecFormat((int) v);
+            if (sbGetStateOnlyValue(mState.state, paramDynamicResampling, v)) {
+                mDynamicResampling = (float) v > 0.5f;
+                updateDynamicResampling();
+            }
+        }
 
         if (includecache) {
             ValueTree recentsTree = mState.state.getChildWithName(recentsCollectionKey);

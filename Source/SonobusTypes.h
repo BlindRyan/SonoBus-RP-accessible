@@ -45,7 +45,7 @@ public:
         ZoomOut,
         ShowAbout,   // SonoBus RP About SonoBus RP (app menu)
         ToggleChatAnnouncements,
-        ReadChatMessage1,   // Alt-1 reads newest message ... Alt-9 the 9th newest
+        ReadChatMessage1,   // Alt+1 speaks the newest message ... Alt+9 the 9th newest
         ReadChatMessage2,
         ReadChatMessage3,
         ReadChatMessage4,
@@ -54,9 +54,9 @@ public:
         ReadChatMessage7,
         ReadChatMessage8,
         ReadChatMessage9,
-        FocusChatInput,   // Ctrl+Alt+Y
-        HideChatView,     // Ctrl+Shift+Y
-        SpeakConnectionStatus   // Ctrl+Alt+Shift+P: speak your ping and latency on the stage
+        FocusChatInput,      // Cmd (Ctrl) + Alt + Y
+        FocusChatMessages,   // Cmd (Ctrl) + Shift + Y
+        SpeakConnectionStatus   // Cmd (Ctrl) + Alt + Shift + P: speak your ping and latency on the stage
     };
     
 };

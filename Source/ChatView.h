@@ -32,16 +32,15 @@ private:
 
 class ChatView;
 
-// One chat message as a screen reader should read it.
+// One chat message as a screen reader reads it
 struct AccessibleChatEntry
 {
-    String text;   // full spoken text, e.g. "Alice: hello there, 5:42 PM"
+    String text;   // "Ann: hello there, 5:42 PM"
     String url;    // first URL in the message, if any (Enter opens it)
 };
 
-// A keyboard-navigable list of chat messages, one row per message, laid
-// invisibly over the visual chat transcript. Screen readers read each row as
-// it is arrowed to; sighted users keep seeing (and clicking) the transcript.
+// The chat messages as a list, one row per message, laid unseen over the chat text. Screen readers read
+// each row as the arrow keys reach it; the mouse still goes to the text underneath.
 class AccessibleChatList : public ListBox, public ListBoxModel
 {
 public:
@@ -105,8 +104,7 @@ public:
     void chatTabChanged (int tabindex);
     void chatTabRightClicked (int tabindex);
 
-    // screen reader support
-    // speak the Nth most recent message in the current chat tab (1 = newest)
+    // Screen readers: speak the Nth most recent message (1 = newest)
     void readRecentMessage(int nth);
     void setAnnounceMessages(bool flag);
     bool getAnnounceMessages() const;
@@ -116,7 +114,8 @@ protected:
 
     void processNewChatMessages(int index, int count);
     void announceNewChatMessages(int index, int count);
-    String formatTimeForSpeech() const;
+    String formatTimeForSpeech(const Time & when) const;
+    String spokenSender(const String & from) const;
     void commitChatMessage();
 
     void showMenu(bool show);

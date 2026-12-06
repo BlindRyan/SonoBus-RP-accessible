@@ -11,6 +11,16 @@
 #include <set>
 
 // Lines a text needs when wrapped at spaces into the given width (a word wider than the width counts once)
+static String sbFormatMs(float ms);
+
+// A receive-buffer slider moves in whole audio blocks and reads like the buffer label.
+static void sbSetBufferSliderStep(Slider& slider, double stepMs)
+{
+    if (stepMs <= 0.0 || std::abs(slider.getInterval() - stepMs) < 1.0e-6) return;
+    slider.textFromValueFunction = [](double v) { return sbFormatMs((float) v).upToLastOccurrenceOf(" ms", false, false); };
+    slider.setRange(0.0, 5000.0, stepMs);
+}
+
 static int sbWrappedLineCount(const Font& f, const String& text, float width)
 {
     if (text.isEmpty() || width <= 0.0f) return 1;
@@ -365,7 +375,7 @@ PeersContainerView::PeersContainerView(SonobusAudioProcessor& proc)
     mUnifiedBufferTimeSlider = std::make_unique<Slider>(Slider::LinearBar, Slider::TextBoxBelow);
     mUnifiedBufferTimeSlider->setName("unibuffer");
     mUnifiedBufferTimeSlider->setTitle(TRANS("Jitter Buffer (all players)"));
-    mUnifiedBufferTimeSlider->setRange(0, 5000, 1);
+    sbSetBufferSliderStep(*mUnifiedBufferTimeSlider, processor.getReceiveBufferStepMs());
     mUnifiedBufferTimeSlider->setTextValueSuffix(" ms");
     mUnifiedBufferTimeSlider->setSkewFactor(0.25);
     mUnifiedBufferTimeSlider->setDoubleClickReturnValue(true, 20.0);
@@ -555,7 +565,7 @@ void PeersContainerView::resized()
 
 void PeersContainerView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
-    // pop tips are visual only; also speak them for screen reader users
+    // also spoken, for screen readers
     SonoAccessibility::announce(message);
 
     popTip.reset(new BubbleMessageComponent());
@@ -667,7 +677,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     pvf->bufferTimeSlider     = std::make_unique<Slider>(Slider::LinearBar,  Slider::TextBoxBelow);
     pvf->bufferTimeSlider->setName("buffer");
     pvf->bufferTimeSlider->setTitle(TRANS("Jitter Buffer"));
-    pvf->bufferTimeSlider->setRange(0, 5000, 1);
+    sbSetBufferSliderStep(*pvf->bufferTimeSlider, processor.getReceiveBufferStepMs());
     pvf->bufferTimeSlider->setTextValueSuffix(" ms");
     //pvf->bufferTimeSlider->getProperties().set ("noFill", true);
     pvf->bufferTimeSlider->setSkewFactor(0.25);
@@ -1890,6 +1900,10 @@ void PeersContainerView::updateLayout()
         int chcnt = processor.getRemotePeerRecvChannelCount(i);
         int meterwidth = kSbMeterPxPerChannel * jmax(1, chcnt);   // Same per-channel width as the main meters
         pvf->laidOutMeterChans = chcnt;   // UpdatePeerViews re-lays the row when this goes stale
+        // The row meter draws the player's channels only, one standard bar each, however wide its source is
+        pvf->recvMeter->setSelectedChannel(0);
+        pvf->recvMeter->setFixedNumChannels(jmax(1, chcnt));
+        pvf->recvMeter->tipFirstChannel = 0; pvf->recvMeter->tipNumChannels = jmax(1, chcnt);
         pvf->laidOutName = username_for_hide;   // the name column follows the names
 
         pvf->mainbox.items.clear();
@@ -2650,7 +2664,7 @@ void PeersContainerView::updatePeerViews(int specific)
                     mHubHdr.pingCol = haveSelf && hubconn && cRtt >= 0.0f ? pingcol(cRtt) : est;
                     mHubHdr.latCol = haveSelf && hubconn && delayMs >= 0.0f ? delaycol(delayMs) : est;
                     mHubHdr.linkCol = hubconn && ! linkSettling ? dropcol : mutedTextColor;
-                    {   // The same figures as a sentence, for the screen reader key (Alt+P)
+                    {   // The same figures as a sentence, for the screen reader key
                         auto spokenMs = [](const String& v) {
                             if (v.startsWith("?")) return TRANS("not known yet");
                             if (v.startsWith("~")) return TRANS("about") + " " + v.substring(1) + " " + TRANS("milliseconds");
@@ -2723,6 +2737,7 @@ void PeersContainerView::updatePeerViews(int specific)
             }
 
             if (!mUnifiedBufferTimeSlider->isMouseButtonDown()) {
+                sbSetBufferSliderStep(*mUnifiedBufferTimeSlider, processor.getReceiveBufferStepMs());
                 mUnifiedBufferTimeSlider->setValue(unibufms, dontSendNotification);
             }
         }
@@ -3116,6 +3131,7 @@ void PeersContainerView::updatePeerViews(int specific)
 
 
         if (!pvf->bufferTimeSlider->isMouseButtonDown()) {
+            sbSetBufferSliderStep(*pvf->bufferTimeSlider, processor.getReceiveBufferStepMs());
             pvf->bufferTimeSlider->setValue(buftimeMs, dontSendNotification);
         }
 

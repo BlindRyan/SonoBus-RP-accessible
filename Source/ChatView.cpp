@@ -7,6 +7,7 @@
 #include "GenericItemChooser.h"
 #include "SonoLookAndFeel.h"
 #include "ScreenReaderAnnouncer.h"
+#include "SonoAccessibility.h"
 #include "SbTextFit.h"
 
 void FocusTextEditor::focusGained (FocusChangeType gtype)
@@ -42,9 +43,7 @@ void FocusTextEditor::paintOverChildren (Graphics& g)
 bool FocusTextEditor::keyPressed (const KeyPress & key)
 {
 #if !JUCE_MAC
-    // Let Alt shortcuts (e.g. Alt-1..9 to read recent chat messages) reach the
-    // app's commands instead of typing the character. Ctrl+Alt is AltGr on many
-    // keyboard layouts and is still used for typing, so leave that alone.
+    // Alt shortcuts go to the app's commands instead of typing a character. Ctrl+Alt (AltGr) still types.
     auto mods = key.getModifiers();
     if (mods.isAltDown() && !mods.isCtrlDown() && !mods.isCommandDown()) {
         return false;
@@ -122,7 +121,7 @@ void AccessibleChatList::returnKeyPressed (int lastRowSelected)
 {
     if (lastRowSelected >= 0 && lastRowSelected < (int) entries.size()) {
         auto & url = entries[(size_t) lastRowSelected].url;
-        if (url.isNotEmpty()) {
+        if (url.isNotEmpty() && URL(url).isWellFormed()) {   // the same check as a click on the link
             URL(url).launchInDefaultBrowser();
             owner.announce(TRANS("Opening link"), true);
         }
@@ -151,7 +150,7 @@ bool AccessibleChatList::keyPressed (const KeyPress & key)
 
 void AccessibleChatList::paintOverChildren (Graphics& g)
 {
-    // show sighted keyboard users that the message area has focus
+    // shows that the message area has the keyboard
     if (hasKeyboardFocus(true)) {
         g.setColour(Colour::fromFloatRGBA(0.5, 0.9, 1.0, 0.7));
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 4.0f, 2.0f);
@@ -164,7 +163,7 @@ void AccessibleChatList::focusGained (FocusChangeType)
         selectRow(getNumRows() - 1); // speaks via selectedRowsChanged
     }
     else if (getSelectedRow() >= 0) {
-        // let JAWS finish saying the list name, then read where we are
+        // after the list's name, where we are
         ScreenReaderAnnouncer::announceSelectedItem(getNameForRow(getSelectedRow()), false);
     }
     else if (getNumRows() == 0) {
@@ -182,9 +181,7 @@ void AccessibleChatList::entriesChanged(bool wasAtEnd)
         deselectAllRows();
     }
     else if (wasAtEnd && !hasKeyboardFocus(true)) {
-        // keep the selection on the newest message while the list is not being read,
-        // so Control-Y always lands on the latest message.
-        // While the user is reading the list we leave their position alone.
+        // stays on the newest message unless the list is being read
         selectRow(num - 1, true, true);
     }
     repaint();
@@ -229,9 +226,8 @@ ChatView::ChatView(SonobusAudioProcessor& proc, AooServerConnectionInfo & connec
     mChatTextEditor->setScrollToShowCursor(false);
     mChatTextEditor->addMouseListener(this, false);
     mChatTextEditor->setTitle(TRANS("Chat Text"));
-    // The visual transcript is one big text block that screen readers handle poorly.
-    // Keyboard and screen reader users get the per-message list below instead.
-    mChatTextEditor->setWantsKeyboardFocus(false);
+    // Screen readers and the Tab key use the per-message list instead; the mouse still selects and copies here.
+    mChatTextEditor->getProperties().set(SonoAccessibility::noTabStopProperty, true);
     mChatTextEditor->setAccessible(false);
 
     mAccessibleList = std::make_unique<AccessibleChatList>(*this, mAccessibleEntries);
@@ -495,9 +491,15 @@ bool ChatView::getAnnounceMessages() const
     return processor.getChatAnnounceMessages();
 }
 
-String ChatView::formatTimeForSpeech() const
+String ChatView::formatTimeForSpeech(const Time & when) const
 {
-    return Time::getCurrentTime().toString(false, true, false);
+    return when.toString(false, true, false);
+}
+
+// The name the chat shows for a sender
+String ChatView::spokenSender(const String & from) const
+{
+    return from == "Hub" ? TRANS("Stage Admin (host)") : processor.getShownNameForUser(from);
 }
 
 void ChatView::readRecentMessage(int nth)
@@ -533,10 +535,10 @@ void ChatView::announceNewChatMessages(int index, int count)
         else if (event.targets.isNotEmpty()) {
             auto targetnames = StringArray::fromTokens(event.targets, "|", "");
             if (!targetnames.contains(ourName)) continue; // not for us
-            text = TRANS("Private from") + " " + event.from + ": " + event.message;
+            text = TRANS("Private from") + " " + spokenSender(event.from) + ": " + event.message;
         }
         else {
-            text = event.from + ": " + event.message;
+            text = spokenSender(event.from) + ": " + event.message;
         }
 
         announce(text, false);
@@ -820,8 +822,7 @@ void ChatView::refreshMessages()
         int start = processor.getAllChatEvents().size() - count;
         processNewChatMessages(start, count);
 
-        // Speak new messages through the screen reader, without moving keyboard focus,
-        // so the user can keep typing or keep reading the message list.
+        // spoken by a screen reader; the keyboard focus stays where it is
         announceNewChatMessages(start, count);
     }
 }
@@ -862,11 +863,6 @@ void ChatView::showMenu(bool show)
         items.add(GenericItemChooserItem(TRANS("Use Fixed Width Font"), {}, nullptr, true));
     }
     items.add(GenericItemChooserItem(TRANS("Font Size..."), {}, nullptr, false));
-    if (processor.getChatAnnounceMessages()) {
-        items.add(GenericItemChooserItem(TRANS("Turn Off Screen Reader Announcements"), {}, nullptr, false));
-    } else {
-        items.add(GenericItemChooserItem(TRANS("Turn On Screen Reader Announcements"), {}, nullptr, false));
-    }
 
     Component* dw = mMenuButton->findParentComponentOfClass<AudioProcessorEditor>();
     if (!dw) dw = mMenuButton->findParentComponentOfClass<Component>();
@@ -924,11 +920,6 @@ void ChatView::showMenu(bool show)
             //Rectangle<int> bounds =  dw->getLocalArea(nullptr, chooser->getScreenBounds());
 
             GenericItemChooser::launchPopupChooser(citems, bounds, dw, callback, selindex, dw ? dw->getHeight()-30 : 0, true);
-        }
-        else if (index == 4) {
-            bool newval = !safeThis->processor.getChatAnnounceMessages();
-            safeThis->processor.setChatAnnounceMessages(newval);
-            safeThis->announce(newval ? TRANS("Chat announcements on") : TRANS("Chat announcements off"), true);
         }
     };
 
@@ -1055,7 +1046,7 @@ Colour ChatView::getOrGenerateUserColor(const String & nameAsShown)
 void ChatView::setMesgUnreadForTab(int index, bool flag)
 {
     if (auto button = mChatTabs->getTabButton(index)) {
-        // the unread icon can't be seen by everyone, so the tab's spoken name says it
+        // the unread icon, as words in the tab's spoken name
         button->setTitle(flag ? button->getButtonText() + ", " + TRANS("unread messages") : String());
         if (flag && button->getExtraComponent() == nullptr) {
             std::unique_ptr<Drawable> unreadimg(Drawable::createFromImageData(BinaryData::mesgunread_svg, BinaryData::mesgunread_svgSize));
@@ -1320,7 +1311,7 @@ void ChatView::processNewChatMessages(int index, int count)
 
             mChatTextEditor->insertTextAtCaret("\n");
 
-            mAccessibleEntries.push_back({ event.message + ", " + formatTimeForSpeech(), {} });
+            mAccessibleEntries.push_back({ event.message + ", " + formatTimeForSpeech(event.stamp), {} });
         }
         else {
             // The stage's welcome message from the hub: a heading with the stage name, then the text as written.
@@ -1377,19 +1368,6 @@ void ChatView::processNewChatMessages(int index, int count)
 
                     pos = urlstart + urllen;
                 }
-            {
-                AccessibleChatEntry entry;
-                String who = event.type == SBChatEvent::SelfType ? TRANS("You") : event.from;
-                if (event.targets.isNotEmpty()) {
-                    who = (event.type == SBChatEvent::SelfType ? TRANS("You, private") : TRANS("Private from") + " " + event.from);
-                }
-                entry.text = who + ": " + event.message + ", " + formatTimeForSpeech();
-                if (!urlranges.isEmpty()) {
-                    entry.url = event.message.substring(urlranges.getReference(0).getStart(), urlranges.getReference(0).getEnd());
-                }
-                mAccessibleEntries.push_back(entry);
-            }
-
 
                 // write what's left
                 if (pos < event.message.length()) {
@@ -1398,6 +1376,19 @@ void ChatView::processNewChatMessages(int index, int count)
             }
             else {
                 insertMarkedText(event.message, mesgFont);
+            }
+            {   // the same message as one row of the spoken list
+                AccessibleChatEntry entry;
+                const String from = spokenSender(event.from);
+                String who = event.type == SBChatEvent::SelfType ? TRANS("You") : from;
+                if (event.targets.isNotEmpty()) {
+                    who = (event.type == SBChatEvent::SelfType ? TRANS("You, private") : TRANS("Private from") + " " + from);
+                }
+                entry.text = who + ": " + event.message + ", " + formatTimeForSpeech(event.stamp);
+                if (!urlranges.isEmpty()) {
+                    entry.url = event.message.substring(urlranges.getReference(0).getStart(), urlranges.getReference(0).getEnd());
+                }
+                mAccessibleEntries.push_back(entry);
             }
             mChatTextEditor->insertTextAtCaret("\n");
             if (welcome) mChatTextEditor->insertTextAtCaret("\n");   // a blank line between the welcome and what follows
