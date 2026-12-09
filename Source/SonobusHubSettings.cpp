@@ -245,6 +245,15 @@ static juce::File defaultDataDir() {
 #if JUCE_MAC
     return homeDir().getChildFile("Library/Application Support/SonoBus RP Hub");
 #elif JUCE_WINDOWS
+    // A hub run by the Windows service works in the data folder the service was installed with (the service's own
+    // account has another AppData). The service sets this for the hub and its stages.
+    static const juce::File given = [] {
+        wchar_t buf[1024] = {0};
+        const DWORD n = GetEnvironmentVariableW(L"SB_HUB_DATA_FOLDER", buf, 1024);
+        const juce::String s = n > 0 && n < 1024 ? juce::String(buf) : juce::String();
+        return juce::File::isAbsolutePath(s) ? juce::File(s) : juce::File();
+    }();
+    if (given != juce::File()) return given;
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("SonoBus RP Hub");
 #else
     return homeDir().getChildFile(".config/SonoBus RP Hub");
@@ -1848,8 +1857,23 @@ static int stopStagesKeepStarted(const char* why) {
     return (int) dirs.size();
 }
 
+#if defined(_WIN32)
+static std::atomic<bool> gServiceHub{false};
+void setServiceHub(bool yes) { gServiceHub = yes; }
+bool isServiceHub() { return gServiceHub.load() && !isStage(); }
+int serviceWebPort(const HubLaunchArgs& a) {
+    std::set<int> used = { a.localServerPort, a.udpPort, a.publicAddressPort };
+    for (const auto& st : otherStages()) used.insert({ st.serverPort, st.udpPort, st.webPort });
+    for (int p = 18080; p < 18180; ++p) if (!used.count(p) && tcpPortFree(p)) return p;
+    return 0;
+}
+#endif
+
 void stopChildStages() {
-#if !defined(__APPLE__) && !defined(_WIN32)
+#if !defined(__APPLE__)
+  #if defined(_WIN32)
+    if (!isServiceHub()) return;   // with a window, the stages are programs of their own
+  #endif
     pauseStageWatchdog(true);
     stopStagesKeepStarted("with this hub");
 #endif

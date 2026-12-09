@@ -4,6 +4,13 @@ What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the 
 
 ## 2026-12-09
 
+### SonoBus RP Hub 1.3.9 for Windows
+
+- The Windows hub is no longer a beta. It is the same hub as 1.3.9 for Mac and Linux.
+- New: run the hub as a Windows service. It starts with Windows (about two minutes after boot, even when nobody is signed in) and comes back by itself after a crash, a restart from its web page, or an update. Set a web page password first, then from an administrator Command Prompt run `sonobus-rp-hub.exe --install-service` (to undo: `--remove-service`). A service hub has no window: manage it on its web page, http://localhost:18080 on that PC.
+- The service runs under its own Windows account, with access only to the hub's own folders.
+- Hubs on Windows beta 9 or beta 10 are offered this update and keep their settings and stages.
+
 ### SonoBus RP Hub 1.3.9 (Mac, Linux, Windows beta)
 
 - Fixed: after the hub computer restarted, the hub could take a virtual network (such as ZeroTier or a VPN) for your local network, so players on the same network as the hub were treated as internet players, with more delay. The hub now always uses the real network and finds it even when it starts before the network is up.
