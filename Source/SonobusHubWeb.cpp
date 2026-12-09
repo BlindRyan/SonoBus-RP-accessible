@@ -317,7 +317,7 @@ body{padding:12px 10px 32px}.card{padding:12px}.updbar,.pcbar{margin:-12px -10px
 <div class="mainbar" id="mainbar" style="display:none"><button id="mainbtn" title="Back to the main hub's page: its stages, players and settings">&larr; Main hub page</button></div>
 <div class="card">
  <div class="head"><img class="logo" src="/icon.png" alt=""><div class="titles"><h1 id="title">SonoBus RP Hub</h1><span class="sub" id="where"></span><span class="sub" id="stagenote"></span></div></div>
- <div class="kvs" id="hub"><span class="kv">uptime <b class="slot" id="k_up">–</b></span><span class="kv">players <b class="slot" id="k_n">–</b></span><span class="kv">audio <b class="slot" id="k_audio">–</b></span><span class="kv">codec <b class="slot" id="k_codec">–</b></span><span class="kv">hub CPU <b class="slot" id="k_cpu">–</b></span><span class="kv">server <b class="slot" id="k_srv">–</b></span><span class="kv">audio UDP <b class="slot" id="k_udp">–</b></span><span class="kv">version <b class="slot" id="k_ver">–</b> <span class="d" id="k_build"></span></span><span class="kv r" id="k_err"></span></div>
+ <div class="kvs" id="hub"><span class="kv">uptime <b class="slot" id="k_up">–</b></span><span class="kv">players <b class="slot" id="k_n">–</b></span><span class="kv">audio <b class="slot" id="k_audio">–</b></span><span class="kv">codec <b class="slot" id="k_codec">–</b></span><span class="kv">hub CPU <b class="slot" id="k_cpu">–</b></span><span class="kv">server <b class="slot" id="k_srv">–</b></span><span class="kv">audio UDP <b class="slot" id="k_udp">–</b></span><span class="kv">local network <b class="slot" id="k_lan">–</b></span><span class="kv">version <b class="slot" id="k_ver">–</b> <span class="d" id="k_build"></span></span><span class="kv r" id="k_err"></span></div>
  <div class="tools">
   <button id="copy" title="Copy this hub's stage link for players">Copy Stage Link</button><span id="link" class="link"></span>
   <span style="flex:1 1 auto"></span>
@@ -485,7 +485,7 @@ async function tick(){
  setH($('sdir'),`<span class="${sdc}">${esc(sls==0?'Stage directory: not listed (turn on List this stage in Settings)':'Stage directory: '+(h.stageListingText||''))}</span>`);
  setT($('slim'),stageLimits(h.stageMaxPlayers|0,h.stageMaxChannels|0,tout));
  setT($('k_up'),dur(h.uptimeSec));setT($('k_n'),String(d.peers.length));setT($('k_audio'),`${h.sampleRate} Hz / ${h.blockSize} samples`);setT($('k_codec'),h.codec);
- setT($('k_cpu'),h.cpuPct.toFixed(1)+'%');setT($('k_srv'),`${h.publicAddress}:${h.serverPort}`);setT($('k_udp'),String(h.udpPort));
+ setT($('k_cpu'),h.cpuPct.toFixed(1)+'%');setT($('k_srv'),`${h.publicAddress}:${h.serverPort}`);setT($('k_udp'),String(h.udpPort));setT($('k_lan'),h.lanSubnet||'not found');
  if(h.settingsEnabled&&osManage===null)loadStages();if((curTab==='stages'&&(osTick++%2)===0)||(curTab==='status'&&osManage&&(osTick++%3)===0))loadStages();
  drawUpdate(h);if(document.activeElement!==$('grp'))$('grp').value=h.group||'';setT($('k_ver'),'Hub '+(h.hubVersion||''));setT($('k_build'),`(build ${h.build||''}${h.commit?', '+h.commit:''})`);setT($('k_err'),'');
  if(curTab==='status'){
@@ -706,7 +706,7 @@ $('reset').onclick=()=>{if(!confirm('Put every setting back to its default? Your
  $('smsg').textContent='Defaults restored. Click Save to keep them.';$('smsg').className='msg';};
 const TIPS={Player:'Player name',Inputs:'How many channels this player sends','First used':'When this stage was first hosted','Last used':'When this stage was last hosted',Players:'How many players have joined this stage',Stage:'The stage name players join','Last joined':'When this player last joined','Last left':'When this player last left',Joins:'How many times this player has joined',Net:'Whether this player is on the local network or the internet'};
 document.querySelectorAll('th:not([title])').forEach(t=>{const m=TIPS[t.textContent.trim()];if(m)t.title=m;});
-const KV={k_up:'How long the hub has been running',k_n:'Players connected right now',k_audio:'Sample rate and block size',k_codec:'Audio format',k_cpu:'CPU used by the hub',k_srv:'The address and port players connect to',f_in:'Total audio coming into the hub',f_out:'Total audio going out of the hub'};
+const KV={k_up:'How long the hub has been running',k_n:'Players connected right now',k_audio:'Sample rate and block size',k_codec:'Audio format',k_cpu:'CPU used by the hub',k_srv:'The address and port players connect to',k_lan:'The local network: players on it get the short LAN receive buffer',f_in:'Total audio coming into the hub',f_out:'Total audio going out of the hub'};
 for(const k in KV){const e=$(k);if(e&&e.parentElement)e.parentElement.title=KV[k];}
 hookSort('stable',sSort,SKEYS,drawSessions);hookSort('rtable',rSort,RKEYS,drawDetail);
 drawSortMarks();
@@ -816,6 +816,7 @@ std::string SonobusHubWeb::buildStatusJson() const {
       << "\"uptimeSec\":" << (s.hubStartedAtMs > 0 ? (nowMs - s.hubStartedAtMs) / 1000 : (webNowMs() - mStartedAtMs) / 1000) << ","
       << "\"cpuPct\":" << s.hubCpuPct << ","
       << "\"publicAddress\":\"" << jsonEscape(s.publicAddressHost.empty() ? s.advertisedPublicHost : s.publicAddressHost) << "\","
+      << "\"lanSubnet\":\"" << jsonEscape(s.lanSubnet) << "\","
       << "\"serverPort\":" << s.aooServerPort << ",\"udpPort\":" << s.localUdpPort << ","
       << "\"bytesInTotal\":" << s.bytesInTotal << ",\"bytesOutTotal\":" << s.bytesOutTotal << ","
       << "\"portCheck\":\"" << jsonEscape(s.portCheckText) << "\",\"portCheckState\":" << s.portCheckState << ",\"portCheckBlocked\":" << (s.portCheckBlocked ? "true" : "false") << ",\"publicAddressUnknown\":" << (s.publicAddressUnknown ? "true" : "false") << ",\"portCheckFailed\":\"" << jsonEscape(s.portCheckFailed) << "\"" << ",\"portLocal\":\"" << jsonEscape(s.portLocalText) << "\","

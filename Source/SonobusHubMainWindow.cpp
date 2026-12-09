@@ -218,6 +218,7 @@ void StatusHeader::paint(juce::Graphics& g) {
         { "codec", "PCM 16-bit", "" }, { "hub CPU", juce::String(mSnap.hubCpuPct, 1) + "%", "100.0%" },
         { "server", host + (mSnap.aooServerPort > 0 ? ":" + juce::String(mSnap.aooServerPort) : juce::String()), "" },
         { "audio UDP", juce::String(mSnap.localUdpPort), "65535" },
+        { "local network", mSnap.lanSubnet.empty() ? juce::String("not found") : juce::String(mSnap.lanSubnet), "" },
         { "version", juce::String("Hub ") + SONOBUS_HUB_VERSION + "  (build " + juce::String(hubBuildId()) + ", " + juce::String(hubCommitId()) + ")", "" } };   // Date build id
     // The pairs flow onto a second row when the window is narrower than the line (the header keeps room for it)
     auto kvRow = bounds.removeFromTop(24);

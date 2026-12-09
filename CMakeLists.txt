@@ -716,6 +716,15 @@ if (APPLE)
     endif()
 endif()
 
+# Hub LAN choice: plain logic, no network needed
+if (BUILD_TESTING)
+    add_executable(HubLanTests Source/SonobusHubLanTestsMain.cpp Source/SonobusHubLan.cpp)
+    target_compile_definitions(HubLanTests PRIVATE HUBLAN_NO_PLATFORM=1)
+    target_compile_features(HubLanTests PRIVATE cxx_std_17)
+    add_test(NAME HubLanTests COMMAND HubLanTests)
+    set_tests_properties(HubLanTests PROPERTIES LABELS "hub;unit")
+endif()
+
 # Hosted-path unit tests
 if (BUILD_TESTING)
     add_executable(HostedPathUnitTests
@@ -830,6 +839,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     Source/SonobusHubAccess.cpp
     Source/SonobusHubAccess.h
@@ -944,6 +955,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -1001,6 +1014,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     Source/SonobusHubAccess.cpp
     Source/SonobusHubAccess.h
