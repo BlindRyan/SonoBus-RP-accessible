@@ -4,7 +4,7 @@ What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the 
 
 ## 2026-12-10
 
-### SonoBus RP 1.4.4 (Mac, Linux, Windows beta)
+### SonoBus RP 1.4.4 (Mac, Linux, Windows)
 
 - New: video settings in the video link window. Choose the resolution (720p, 1080p or 4K), the frame rate (30 or 60) and the video bitrate (2.5, 5 or 8 Mbps). The window shows how much upload that needs for each player watching you, and the bitrate you choose is now also the most your video sends to each of them.
 - Changed: the video link window says plainly that opening video joins the stage's video room, where everyone sees everyone, also players who come later. The older Push/View way (a fixed list of players) is still there, under Advanced.
