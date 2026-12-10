@@ -930,6 +930,10 @@ public:
         bool screenShareMode = false;
         bool largeShare = false;
         int pushViewMode = PushAndView;
+        // Outgoing video: resolution 0 = 720p, 1 = 1080p, 2 = 4K; frames per second; bitrate in kbps.
+        int resolution = 0;
+        int frameRate = 30;
+        int videoBitrateKbps = 5000;
         String extraParams;
     };
 

@@ -3474,6 +3474,19 @@ void SonobusAudioProcessorEditor::showVDONinjaView(bool show, bool fromVideoButt
         Rectangle<int> bounds =  dw->getLocalArea(nullptr, fromVideoButton ? mVideoButton->getScreenBounds() : linkArrowScreenBounds());
         DBG("callout bounds: " << bounds.toString());
         vdoninjaViewCalloutBox = & CallOutBox::launchAsynchronously (std::move(wrap), bounds , dw, false);
+
+        // The Advanced fold adds or removes a row: fit the box to the new height.
+        mVDONinjaView->onRowsChanged = [this, bounds]() {
+            auto * box = dynamic_cast<CallOutBox*>(vdoninjaViewCalloutBox.get());
+            if (box == nullptr || mVDONinjaView == nullptr) return;
+            auto * port = mVDONinjaView->findParentComponentOfClass<Viewport>();
+            if (port == nullptr) return;
+            const int w = mVDONinjaView->getWidth();
+            const int h = mVDONinjaView->getMinimumContentBounds().getHeight() + mVDONinjaView->getMinimumHeaderBounds().getHeight();
+            mVDONinjaView->setSize(w, h);
+            port->setSize(w, jmin(h, getHeight() - 24));
+            box->updatePosition(bounds, getLocalBounds());
+        };
         if (CallOutBox * box = dynamic_cast<CallOutBox*>(vdoninjaViewCalloutBox.get())) {
             box->setDismissalMouseClicksAreAlwaysConsumed(true);
         }

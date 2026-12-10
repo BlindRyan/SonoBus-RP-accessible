@@ -27,7 +27,7 @@ public:
         modeInfoLabel.setJustificationType(Justification::centredLeft);
 
         roomModeButton.setButtonText(TRANS("Room"));
-        roomModeButton.setTooltip(TRANS("Room mode is simpler and better for large groups or groups with people entering and leaving often, but video quality may be reduced"));
+        roomModeButton.setTooltip(TRANS("Everyone on this stage who opens video joins the same video room, also when they come later"));
         roomModeButton.setConnectedEdges(Button::ConnectedOnRight);
         roomModeButton.setRadioGroupId(1);
         roomModeButton.onClick = [this]() {
@@ -37,15 +37,29 @@ public:
         };
         
         pushViewButton.setButtonText(TRANS("Push/View"));
-        pushViewButton.setTooltip(TRANS("Push/View is the highest quality and most flexible option, but requires regenerating the link when more people join"));
+        pushViewButton.setTooltip(TRANS("Push/View shows only the players who are on the stage when you open the link. A player who joins later is not seen until you open a new link."));
         pushViewButton.setConnectedEdges(Button::ConnectedOnLeft);
         pushViewButton.setRadioGroupId(1);
         pushViewButton.onClick = [this]() {
             processor.getVideoLinkInfo().roomMode = false;
             updateState();
             resized();
+            if (onRowsChanged) onRowsChanged();
         };
 
+
+        roomInfoLabel.setJustificationType(Justification::centredLeft);
+        roomInfoLabel.setFont(13);
+        roomInfoLabel.setMinimumHorizontalScale(0.8f);
+
+        advancedButton.setButtonText(TRANS("Advanced: Push/View, a fixed list of players"));
+        advancedButton.setTooltip(TRANS("Shows the choice between the video room and a fixed list of players"));
+        advancedButton.onClick = [this]() {
+            showAdvanced = advancedButton.getToggleState();
+            updateState();
+            resized();
+            if (onRowsChanged) onRowsChanged();
+        };
 
         directorButton.setButtonText(TRANS("Be Director"));
         directorButton.setTooltip(TRANS("The room mode director can get direct feeds and control various options, can be used for setting up streaming"));
@@ -91,6 +105,33 @@ public:
         pushViewModeButton.addItem(TRANS("View Only"), SonobusAudioProcessor::VideoLinkInfo::ViewOnly);
         pushViewModeButton.addChoiceListener(this);
         pushViewModeButton.setTitle(TRANS("Video mode"));
+
+        videoInfoLabel.setText(TRANS("Video:"), dontSendNotification);
+        videoInfoLabel.setJustificationType(Justification::centredLeft);
+
+        resolutionButton.setTooltip(TRANS("The picture size you send"));
+        resolutionButton.addItem(TRANS("720p"), 0);
+        resolutionButton.addItem(TRANS("1080p"), 1);
+        resolutionButton.addItem(TRANS("4K"), 2);
+        resolutionButton.addChoiceListener(this);
+        resolutionButton.setTitle(TRANS("Resolution"));
+
+        frameRateButton.setTooltip(TRANS("The frames per second you send"));
+        frameRateButton.addItem(TRANS("30 fps"), 30);
+        frameRateButton.addItem(TRANS("60 fps"), 60);
+        frameRateButton.addChoiceListener(this);
+        frameRateButton.setTitle(TRANS("Frame rate"));
+
+        bitrateButton.setTooltip(TRANS("The video bitrate you send to each player watching you. Your upload is shared with the audio, so keep it modest on a busy stage."));
+        bitrateButton.addItem(TRANS("Low 2.5 Mbps"), 2500);
+        bitrateButton.addItem(TRANS("Medium 5 Mbps"), 5000);
+        bitrateButton.addItem(TRANS("High 8 Mbps"), 8000);
+        bitrateButton.addChoiceListener(this);
+        bitrateButton.setTitle(TRANS("Video bitrate"));
+
+        uploadLabel.setJustificationType(Justification::centredLeft);
+        uploadLabel.setFont(13);
+        uploadLabel.setColour(Label::textColourId, Colour(0xbbffffff));
 
 
         copyLinkButton.setButtonText(TRANS("Copy Link"));
@@ -171,6 +212,8 @@ public:
         addAndMakeVisible(roomModeButton);
         addAndMakeVisible(pushViewButton);
         addAndMakeVisible(modeInfoLabel);
+        addAndMakeVisible(roomInfoLabel);
+        addAndMakeVisible(advancedButton);
         addAndMakeVisible(customFieldEditor);
         addAndMakeVisible(customInfoLabel);
         addAndMakeVisible(urlEditor);
@@ -186,6 +229,11 @@ public:
         addAndMakeVisible(camscreenInfoLabel);
         //addAndMakeVisible(largescreenButton);
         addAndMakeVisible(pushViewModeButton);
+        addAndMakeVisible(videoInfoLabel);
+        addAndMakeVisible(resolutionButton);
+        addAndMakeVisible(frameRateButton);
+        addAndMakeVisible(bitrateButton);
+        addAndMakeVisible(uploadLabel);
 
         addAndMakeVisible(titleLabel);
 
@@ -225,7 +273,8 @@ public:
         const auto & state = processor.getVideoLinkInfo();
 
         // Captions take their measured width. The row captions share one column so the controls start at the same x.
-        labwidth = jmax(SbTextFit::labelWidth(modeInfoLabel), SbTextFit::labelWidth(camscreenInfoLabel), SbTextFit::labelWidth(customInfoLabel));
+        labwidth = jmax(jmax(SbTextFit::labelWidth(modeInfoLabel), SbTextFit::labelWidth(camscreenInfoLabel)),
+                        jmax(SbTextFit::labelWidth(customInfoLabel), SbTextFit::labelWidth(videoInfoLabel)));
         const int directorwidth = SbTextFit::toggleWidth(directorButton, minitemheight);
         const int showNamesWidth = SbTextFit::toggleWidth(showNamesButton, minitemheight);
         const int openwidth = SbTextFit::buttonWidth(openLinkButton, minitemheight);
@@ -235,6 +284,25 @@ public:
         const int choicewidth = SbTextFit::widestText(Font(15.0f * SonoLookAndFeel::getFontScale()),
                                                       { TRANS("Push and View"), TRANS("Push Only"), TRANS("View Only") }) + 22 + 10 + 2;
 
+        const int advancedwidth = SbTextFit::toggleWidth(advancedButton, minitemheight);
+        const bool modeRowShown = advancedShown(state);
+
+        // What joining means, with the director switch; the mode choice sits under Advanced.
+        FlexBox roomBox;
+        roomBox.flexDirection = FlexBox::Direction::row;
+        roomBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(0));
+        roomBox.items.add(FlexItem(minKnobWidth, minitemheight, roomInfoLabel).withMargin(0).withFlex(1));
+        if (state.roomMode) {
+            roomBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
+            roomBox.items.add(FlexItem(directorwidth, minitemheight, directorButton).withMargin(0).withFlex(0));
+        }
+
+        FlexBox advBox;
+        advBox.flexDirection = FlexBox::Direction::row;
+        advBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(0));
+        advBox.items.add(FlexItem(advancedwidth, minitemheight, advancedButton).withMargin(0).withFlex(0));
+        advBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(1));
+
         FlexBox modeBox;
         modeBox.flexDirection = FlexBox::Direction::row;
         modeBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(0));
@@ -243,7 +311,8 @@ public:
         modeBox.items.add(FlexItem(smallbuttwidth, minitemheight, roomModeButton).withMargin(0).withFlex(1).withMaxWidth(130));
         modeBox.items.add(FlexItem(smallbuttwidth, minitemheight, pushViewButton).withMargin(0).withFlex(1).withMaxWidth(130));
         modeBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
-        modeBox.items.add(FlexItem(directorwidth, minitemheight, directorButton).withMargin(0).withFlex(0));
+        modeBox.items.add(FlexItem(choicewidth, minitemheight, pushViewModeButton).withMargin(0).withFlex(0.2).withMaxWidth(jmax(140, choicewidth)));
+        modeBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(1));
 
         FlexBox camBox;
         camBox.flexDirection = FlexBox::Direction::row;
@@ -252,12 +321,33 @@ public:
         camBox.items.add(FlexItem(5, 4).withMargin(0));
         camBox.items.add(FlexItem(smallbuttwidth, minitemheight, webcamButton).withMargin(0).withFlex(1).withMaxWidth(130));
         camBox.items.add(FlexItem(smallbuttwidth, minitemheight, screenshareButton).withMargin(0).withFlex(1).withMaxWidth(130));
-        camBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
-        camBox.items.add(FlexItem(choicewidth, minitemheight, pushViewModeButton).withMargin(0).withFlex(0.2).withMaxWidth(jmax(140, choicewidth)));
+        camBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(1));
         //if (state.screenShareMode) {
         //    camBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(0));
         //    camBox.items.add(FlexItem(smalltoggwidth, minitemheight, largescreenButton).withMargin(0).withFlex(0.2));
         //}
+
+        const Font choiceFont(15.0f * SonoLookAndFeel::getFontScale());
+        const int reswidth = SbTextFit::widestText(choiceFont, { TRANS("720p"), TRANS("1080p"), TRANS("4K") }) + 22 + 10 + 2;
+        const int fpswidth = SbTextFit::widestText(choiceFont, { TRANS("30 fps"), TRANS("60 fps") }) + 22 + 10 + 2;
+        const int ratewidth = SbTextFit::widestText(choiceFont, { TRANS("Low 2.5 Mbps"), TRANS("Medium 5 Mbps"), TRANS("High 8 Mbps") }) + 22 + 10 + 2;
+
+        FlexBox videoBox;
+        videoBox.flexDirection = FlexBox::Direction::row;
+        videoBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(labwidth, minitemheight, videoInfoLabel).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(5, 4).withMargin(0));
+        videoBox.items.add(FlexItem(reswidth, minitemheight, resolutionButton).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(fpswidth, minitemheight, frameRateButton).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(ratewidth, minitemheight, bitrateButton).withMargin(0).withFlex(0));
+        videoBox.items.add(FlexItem(4, 4).withMargin(0).withFlex(1));
+
+        FlexBox uploadBox;
+        uploadBox.flexDirection = FlexBox::Direction::row;
+        uploadBox.items.add(FlexItem(4 + labwidth + 5, 4).withMargin(0).withFlex(0));
+        uploadBox.items.add(FlexItem(minKnobWidth, 20, uploadLabel).withMargin(0).withFlex(1));
 
         FlexBox customBox;
         customBox.flexDirection = FlexBox::Direction::row;
@@ -301,11 +391,21 @@ public:
         mainBox.items.add(FlexItem(6, 8).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(100, minitemheight, infoBox).withMargin(0).withFlex(1));
         mainBox.items.add(FlexItem(6, 14).withMargin(0).withFlex(0));
-        mainBox.items.add(FlexItem(100, minitemheight, modeBox).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(100, minitemheight, roomBox).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(6, 8).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(100, minitemheight, camBox).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(6, 8).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(100, minitemheight, videoBox).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(6, 2).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(100, 20, uploadBox).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(6, 8).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(100, minitemheight, customBox).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(6, 8).withMargin(0).withFlex(0));
+        mainBox.items.add(FlexItem(100, minitemheight, advBox).withMargin(0).withFlex(0));
+        if (modeRowShown) {
+            mainBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
+            mainBox.items.add(FlexItem(100, minitemheight, modeBox).withMargin(0).withFlex(0));
+        }
         mainBox.items.add(FlexItem(6, 14).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(100, minitemheight, editorBox).withMargin(0).withFlex(0));
         mainBox.items.add(FlexItem(6, 4).withMargin(0).withFlex(0));
@@ -323,8 +423,39 @@ public:
     void choiceButtonSelected(SonoChoiceButton *comp, int index, int ident) override
     {
         auto & state = processor.getVideoLinkInfo();
-        state.pushViewMode = ident;
+        if (comp == &resolutionButton)     state.resolution = ident;
+        else if (comp == &frameRateButton) state.frameRate = ident;
+        else if (comp == &bitrateButton)   state.videoBitrateKbps = ident;
+        else                               state.pushViewMode = ident;
+        if (!advancedAtDefault(state)) showAdvanced = true;
+        advancedButton.setEnabled(advancedAtDefault(state));
+        updateUploadText();
         refreshURL();
+    }
+
+    // The fold stays open while anything inside it is away from its default.
+    static bool advancedAtDefault(const SonobusAudioProcessor::VideoLinkInfo & state)
+    {
+        return state.roomMode && state.pushViewMode == SonobusAudioProcessor::VideoLinkInfo::PushAndView;
+    }
+    bool advancedShown(const SonobusAudioProcessor::VideoLinkInfo & state) const
+    {
+        return showAdvanced || !advancedAtDefault(state);
+    }
+
+    void updateUploadText()
+    {
+        const auto & state = processor.getVideoLinkInfo();
+        if (state.pushViewMode == SonobusAudioProcessor::VideoLinkInfo::ViewOnly) {
+            uploadLabel.setText(TRANS("View only: you send no video."), dontSendNotification);
+            return;
+        }
+        String text = TRANS("At most MBPS Mbps upload for each player watching you.")
+                          .replace("MBPS", String(state.videoBitrateKbps / 1000.0, state.videoBitrateKbps % 1000 ? 1 : 0));
+        if (droppedExtra.size() > 0) {
+            text << "  " << TRANS("Left out of Extra (the buttons above set it): KEYS").replace("KEYS", droppedExtra.joinIntoString(", "));
+        }
+        uploadLabel.setText(text, dontSendNotification);
     }
     
     void updateState() {
@@ -341,8 +472,26 @@ public:
         screenshareButton.setToggleState(state.screenShareMode, dontSendNotification);
         //largescreenButton.setToggleState(state.largeShare, dontSendNotification);
         pushViewModeButton.setSelectedId(state.pushViewMode, dontSendNotification);
+        resolutionButton.setSelectedId(state.resolution, dontSendNotification);
+        frameRateButton.setSelectedId(state.frameRate, dontSendNotification);
+        bitrateButton.setSelectedId(state.videoBitrateKbps, dontSendNotification);
+        updateUploadText();
 
         directorButton.setVisible(state.roomMode);
+
+        // A saved Push/View choice keeps its row in view.
+        if (!advancedAtDefault(state)) showAdvanced = true;   // stays open after a return to the default
+        const bool modeRowShown = advancedShown(state);
+        advancedButton.setToggleState(modeRowShown, dontSendNotification);
+        advancedButton.setEnabled(advancedAtDefault(state));
+        modeInfoLabel.setVisible(modeRowShown);
+        roomModeButton.setVisible(modeRowShown);
+        pushViewButton.setVisible(modeRowShown);
+        pushViewModeButton.setVisible(modeRowShown);
+        roomInfoLabel.setText(state.roomMode
+                              ? TRANS("Everyone on this stage who opens video joins the same video room")
+                              : TRANS("Push/View is on (see Advanced): a fixed list of players, not the video room. A player who joins later is not seen."),
+                              dontSendNotification);
         //largescreenButton.setVisible(state.screenShareMode);
         //shareOnlyButton.setVisible(!state.roomMode);
 
@@ -352,7 +501,8 @@ public:
     void refreshURL()
     {
         auto url = generateURL();
-        
+        updateUploadText();
+
         urlEditor.setText(url.toString(true));
         urlEditor.setCaretPosition(0);
     }
@@ -448,30 +598,40 @@ private:
         params.set("nochat", ""); // No text chat in the video room, SonoBus RP has its own
         params.set("autohide", "");
         params.set("fsb", ""); // fullscreen button
+        params.set("easyexit", ""); // leave without a confirmation prompt
+        params.set("controlbarspace", ""); // control bar in its own strip, never over a video
 
         // password: the room name (SB_<group>) is guessable, so an open room lets anyone who knows the group name
         // watch cameras. Derive a deterministic password from the group via the same hash scheme as stream IDs: every
         // client computes the same one, outsiders can't.
         params.set("password", makeId("#vdopw"));
-        // videobitrate acts through this link's viewer role (viewer-side param; room links are push+view): request
-        // high-quality feeds instead of VDO.Ninja's conservative defaults.
-        params.set("videobitrate", "5000");
-        params.set("quality", "1");  // 720p capture: plenty for room video, kind to CPUs
+        // Video choices. videobitrate = what this link asks of the feeds it watches (viewer side);
+        // maxvideobitrate = the cap on each stream this link sends. maxframerate falls back when a camera
+        // cannot reach the rate (fps would fail instead).
+        const String kbps(state.videoBitrateKbps);
+        params.set("videobitrate", kbps);
+        params.set("quality", state.resolution == 2 ? "4k" : (state.resolution == 1 ? "0" : "1"));
         params.set("scale", "100");  // defeat per-guest auto-downscale as the room fills
+        params.set("maxvideobitrate", kbps);
+        params.set("maxframerate", String(state.frameRate));
 
-        // parse more params out of custom text
+        // parse more params out of custom text; keys the choices above own are dropped
+        static const StringArray ownedKeys { "quality", "q", "width", "w", "height", "h", "maxframerate", "mfr", "mfps",
+                                             "fps", "framerate", "fr", "videobitrate", "bitrate", "vb",
+                                             "maxvideobitrate", "maxbitrate", "mvb" };
+        droppedExtra.clear();
         StringArray custrawparams;
         custrawparams.addTokens(state.extraParams, "&", "");
-        if (custrawparams.size() > 0) {
-            for (auto & par : custrawparams) {
-                auto trimmed = par.trim();
-                auto key = trimmed.upToFirstOccurrenceOf("=", false, false);
-                String val;
-                if (key.length() + 1 < trimmed.length()) {
-                    val = trimmed.substring(key.length() + 1);
-                }
-                params.set(key.trim(), val.trim());
+        for (auto & par : custrawparams) {
+            auto trimmed = par.trim();
+            auto key = trimmed.upToFirstOccurrenceOf("=", false, false).trim();
+            if (key.isEmpty()) continue;
+            if (ownedKeys.contains(key, true)) { droppedExtra.addIfNotAlreadyThere(key); continue; }
+            String val;
+            if (trimmed.containsChar('=')) {
+                val = trimmed.fromFirstOccurrenceOf("=", false, false).trim();
             }
+            params.set(key, val);
         }
 
         if (state.pushViewMode != SonobusAudioProcessor::VideoLinkInfo::ViewOnly) {
@@ -491,10 +651,18 @@ private:
     
     SonobusAudioProcessor & processor;
 
+public:
+    // Called after rows were added or removed, so the owner can fit its box to the new height.
+    std::function<void()> onRowsChanged;
+
+private:
     TextButton   roomModeButton;
     TextButton   pushViewButton;
     ToggleButton directorButton;
     Label modeInfoLabel;
+    Label roomInfoLabel;
+    ToggleButton advancedButton;
+    bool showAdvanced = false;
 
     TextEditor   customFieldEditor;
     Label customInfoLabel;
@@ -507,6 +675,13 @@ private:
     TextButton   webcamButton;
     TextButton   screenshareButton;
     SonoChoiceButton pushViewModeButton;
+
+    Label videoInfoLabel;
+    SonoChoiceButton resolutionButton;
+    SonoChoiceButton frameRateButton;
+    SonoChoiceButton bitrateButton;
+    Label uploadLabel;
+    StringArray droppedExtra;
 
 
     TextButton   copyLinkButton;
