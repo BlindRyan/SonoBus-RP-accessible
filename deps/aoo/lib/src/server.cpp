@@ -62,6 +62,10 @@ char * copy_string(const char * s);
 // Hub hooks, defined further down.
 extern std::atomic<server*> g_sbServer;
 extern std::mutex g_sbKickMutex;
+extern std::mutex g_sbHubLanMutex;
+extern bool g_sbHubLanPending;
+extern std::string g_sbHubLanCidr, g_sbHubLanLocalIp;
+static const char* const kSbHubUser = "SonoBus-Hub";   // the hub's own member of its group
 extern std::vector<std::string> g_sbKickNames;
 static void sb_conn_event(const char* kind, const ip_address& a, const std::string& user, const std::string& group, const std::string& detail);
 // Why a player's connection ended, from the socket result (0 = the other side closed it in order).
@@ -184,6 +188,7 @@ aoonet_server * aoonet_server_new(int port, int32_t *err) {
 aoo::net::server::server(int tcpsocket, int udpsocket)
     : tcpsocket_(tcpsocket), udpsocket_(udpsocket)
 {
+    { std::lock_guard<std::mutex> lk(g_sbHubLanMutex); g_sbHubLanPending = false; }   // nothing left over from a server before this one
     g_sbServer.store(this, std::memory_order_release);
 #ifdef _WIN32
     waitevent_ = CreateEvent(NULL, FALSE, FALSE, NULL);
@@ -253,6 +258,26 @@ int32_t aoo::net::server::run(){
                     sb_conn_event("kicked", c->source_addr(), name, "", "removed by the host");
                     c->sb_close_why = "reason: removed by the host";
                     c->close(true);
+                }
+            }
+        }
+        // The hub's LAN changed (network came up late, address change): new subnet, new local address of the hub's member.
+        {
+            std::string cidr, ip; bool pending = false;
+            {
+                std::lock_guard<std::mutex> lk(g_sbHubLanMutex);
+                pending = g_sbHubLanPending; g_sbHubLanPending = false;
+                cidr = g_sbHubLanCidr; ip = g_sbHubLanLocalIp;
+            }
+            if (pending){
+                set_lan_subnet(cidr.c_str());
+                sb_hub_local_ip_ = ip;
+                if (auto u = find_user(kSbHubUser); u && u->endpoint && !ip.empty()
+                        && u->endpoint->source_addr().name().rfind("127.", 0) == 0){
+                    const int port = u->endpoint->local_address.port();
+                    u->endpoint->local_address = ip_address(ip, port);
+                    std::cerr << "[SRV] hub LAN now: subnet " << (cidr.empty() ? "none" : cidr)
+                              << ", hub local address " << ip << ":" << port << "\n";
                 }
             }
         }
@@ -394,10 +419,12 @@ std::atomic<server*> g_sbServer{nullptr};
 std::atomic<int> g_sbStageMaxPlayers{0};
 std::atomic<int> g_sbStageMaxChannels{0};   // per player; 0 = no limit
 // A stage ping that reaches the hub through the hub's own router is answered with the hub's local address too
+std::mutex g_sbHubLanMutex;   // a LAN change asked for by the hub, applied by the run loop
+bool g_sbHubLanPending = false;
+std::string g_sbHubLanCidr, g_sbHubLanLocalIp;
 std::mutex g_sbLanHintMutex;
 std::string g_sbLanHintGateway, g_sbLanHintPublic, g_sbLanHintHost;
 int g_sbLanHintPort = 0;
-static const char* const kSbHubUser = "SonoBus-Hub";   // the hub's own member of its group
 // Connection/security events (tcp connect, login, join/refusals, leave, disconnect, bad
 // messages) -> SonobusHubServer::connLog (timestamped [HUB-CONN] lines in hub.log + the web page's Log tab).
 typedef void (*sb_conn_event_fn)(const char* kind, const char* addr, const char* user, const char* group, const char* detail);
@@ -1451,6 +1478,9 @@ void client_endpoint::handle_login(const osc::ReceivedMessage& msg)
     std::string local_ip = (it++)->AsString();
     int32_t local_port = (it++)->AsInt32();
     int64_t ctoken = msg.ArgumentCount() > 6 ? (it++)->AsInt64() : 0;
+    // The hub's own member logging in again after a LAN change: its current local address, not the one it started with.
+    if (!server_->sb_hub_local_ip().empty() && username == kSbHubUser && addr_.name().rfind("127.", 0) == 0)
+        local_ip = server_->sb_hub_local_ip();
     
     if (ctoken) {
         token = ctoken;
@@ -1703,6 +1733,16 @@ extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp,
     aoo::net::g_sbLanHintPublic = publicIp ? publicIp : "";
     aoo::net::g_sbLanHintHost = lanHost ? lanHost : "";
     aoo::net::g_sbLanHintPort = lanPort;
+}
+// The hub's LAN subnet (empty = none) and local address changed while running. Applied on the server's own thread.
+extern "C" void aoo_sb_set_hub_lan(const char* cidr, const char* hubLocalIp){
+    {
+        std::lock_guard<std::mutex> lk(aoo::net::g_sbHubLanMutex);
+        aoo::net::g_sbHubLanCidr = cidr ? cidr : "";
+        aoo::net::g_sbHubLanLocalIp = hubLocalIp ? hubLocalIp : "";
+        aoo::net::g_sbHubLanPending = true;
+    }
+    if (auto s = aoo::net::g_sbServer.load(std::memory_order_acquire)) s->sb_wake();
 }
 extern "C" void aoo_sb_set_stage_max_players(int n){
     aoo::net::g_sbStageMaxPlayers.store(n, std::memory_order_relaxed);

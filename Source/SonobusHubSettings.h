@@ -301,7 +301,13 @@ bool checkStagePorts(const juce::File& settingsFile, std::string& err);
 void stageQuitByOperator();          // a stage with its own folder, quit in its own window: not started again by the main hub
 void restartStartedStages();         // main hub, at start: the stages that were started and not stopped run again
 void startStagesWithoutWindow(bool yes);   // Windows main hub running without a window: its stages start the same way
-void stopChildStages();              // Linux main hub, at exit: its stages stop with it (they stay marked as started)
+void stopChildStages();              // Linux main hub, or one run by the Windows service, at exit: its stages stop with it (they stay marked as started)
+#if defined(_WIN32)
+// The main hub run by the Windows service (SonobusHubService): no window, the web page always on, stages stop with it.
+void setServiceHub(bool yes);
+bool isServiceHub();
+int serviceWebPort(const HubLaunchArgs& a);   // web page port for a service hub whose web_port is 0: 18080 or the next free one (0 = none)
+#endif
 int stopStagesForUpdate();           // main hub, before the program is replaced: every stage stops, marked as started
 // Crash watchdog of the main hub: a started stage that is gone without having stopped in order (no STOPPED file in
 // its folder) is started again after 5 s, the second time within 10 minutes after 30 s; the third crash within 10

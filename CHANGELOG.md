@@ -2,6 +2,23 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-09
+
+### SonoBus RP Hub 1.3.9 for Windows
+
+- The Windows hub is no longer a beta. It is the same hub as 1.3.9 for Mac and Linux.
+- New: run the hub as a Windows service. It starts with Windows (about two minutes after boot, even when nobody is signed in) and comes back by itself after a crash, a restart from its web page, or an update. Set a web page password first, then from an administrator Command Prompt run `sonobus-rp-hub.exe --install-service` (to undo: `--remove-service`). A service hub has no window: manage it on its web page, http://localhost:18080 on that PC.
+- The service runs under its own Windows account, with access only to the hub's own folders.
+- Hubs on Windows beta 9 or beta 10 are offered this update and keep their settings and stages.
+
+### SonoBus RP Hub 1.3.9 (Mac, Linux, Windows beta)
+
+- Fixed: after the hub computer restarted, the hub could take a virtual network (such as ZeroTier or a VPN) for your local network, so players on the same network as the hub were treated as internet players, with more delay. The hub now always uses the real network and finds it even when it starts before the network is up.
+- Fixed (Windows): with the hub running without a window, minimising its command window could break up the audio for everyone. Windows no longer slows the hub down in the background.
+- Fixed: when a player's computer briefly skipped audio, the hub could keep too little of that player's audio in reserve until it ran out, which was heard as a dropout. The hub now refills it within seconds.
+- New: screen reader access in the hub window (JAWS, NVDA, Narrator and VoiceOver): every field, button and setting has a name, and the tables (players, stages, previous players) can be read with the arrow keys. Written by BlindRyan. Thank you!
+- The hub window and web page show which local network the hub uses.
+
 ## 2026-12-05
 
 ### SonoBus RP 1.4.3 (Mac, Linux, Windows beta)

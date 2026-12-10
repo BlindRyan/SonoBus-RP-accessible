@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "SonobusHubLan.h"
 #include "aoo/aoo.hpp"
 #include "aoo/aoo_net.hpp"
 #include "aoo/aoo_pcm.h"
@@ -225,8 +226,8 @@ struct HubPeer {
     struct sockaddr_storage addr;
     socklen_t addrlen = 0;
 
-    // Set once in addPeer by matching addr against
-    // the --lan-subnet CIDR. LAN peers may get a tighter sink jitter buffer
+    // Set once in addPeer: the address is inside --lan-subnet, or (without it) inside a subnet of one of
+    // the hub's physical interfaces. LAN peers may get a tighter sink jitter buffer
     // (--sink-buffer-lan); WAN peers always keep the base (safe) value.
     bool isLan = false;
 
@@ -518,6 +519,7 @@ struct HubPeer {
     std::string refusedName;              // A change that was turned down, so it is answered once
     std::atomic<bool> nameHeard { false };   // false until the first report after a join
     std::string hairpinVia;               // Set at join when this player's connection arrives through the router; fixed afterwards
+    std::string hairpinLanHost;           // The hub's LAN address told to this player, copied at join (the receive thread takes no LAN lock)
     std::atomic<int> hairpinHintsLeft { 0 };   // /sb/hxlanhint answers still owed to this player
     std::atomic<int32_t> clientDevBuf { -1 }, clientDevSr { -1 };   // Player's audio buffer (samples) + rate in force
     std::atomic<float> clientIfaceMs { -1.0f };   // Player's audio interface latency, input + output (ms, /sb/hxbuf arg 12); -1 = not reported
@@ -799,7 +801,7 @@ public:
     // source IP and advertises LAN-only addresses to LAN recipients. Lets
     // the hub be launched with --public-address <WAN-IP> without confusing
     // same-LAN peers (including this machine's own SonoBus client).
-    void setLanSubnet(const std::string& cidr) { mLanSubnetCidr = cidr; }
+    void setLanSubnet(const std::string& cidr);   // --lan-subnet: this subnet alone is the LAN
 
     // Per-peer sink jitter-buffer tuning. Base value
     // (default 30 ms) applies to all peers; LAN value, when >0 and a
@@ -921,6 +923,7 @@ public:
         std::string publicAddressHost;
         int publicAddressPort = 0;
         std::string advertisedLanHost;      // What LOGIN advertises when signaling is via loopback
+        std::string lanSubnet;              // The local network in use, e.g. "192.168.20.0/24 (en0)"
         std::string advertisedPublicHost;
         int advertisedPublicPort = 0;
         int localUdpPort = 0;       // hub audio UDP port (default 11000)
@@ -1006,7 +1009,7 @@ public:
     const std::string& getGroupName() const { return mGroupName; }
     const std::string& getPublicAddressHost() const { return mPublicAddressHost; }
     int getPublicAddressPort() const { return mPublicAddressPort; }
-    const std::string& getAdvertisedLanHost() const { return mAdvertisedLanHost; }         
+    std::string getAdvertisedLanHost() const { return advertisedLanHost(); }         
     const std::string& getAdvertisedPublicHost() const { return mAdvertisedPublicHost; }
 
 private:
@@ -1284,7 +1287,31 @@ private:
     std::string mPublicAddressHost;
     int mPublicAddressPort = 0;
 
-    std::string mLanSubnetCidr;
+    // The LAN: found from the machine's interfaces at start and re-checked while running (lanWatchThreadMain).
+    // Everything in this block is under mLanMutex. Lock order: mPeerMutex before mLanMutex.
+    mutable std::mutex mLanMutex;
+    std::string mLanSubnetCidr;          // --lan-subnet when given, else the primary subnet found; empty = none
+    bool mLanOverride = false;           // --lan-subnet given: it alone decides LAN or WAN
+    hublan::Net mLanOverrideNet;
+    hublan::Choice mLan;
+    std::vector<hublan::Net> mLanPassedOver;   // virtual interfaces left out, as of the last change
+    bool mLanKnown = false;              // first look done
+    bool mLanLoopbackSignaling = false;  // the hub advertises its own LAN address (see resolveAdvertisedAddresses)
+    std::string mLanShown;               // for the status displays
+    std::atomic<bool> mLanSettled { false };   // a physical default-route interface (or an override) is in use
+    std::atomic<bool> mLanLive { false };      // changes are pushed to the connection server and the hints
+    std::atomic<int64_t> mLanLastLookMs { 0 };
+    std::mutex mLanRefreshMutex;         // taken before any other lock in lanRefresh
+    std::atomic<int> mLanGen { 0 };      // +1 on every change
+    int mLanStartGen = 0;                // the state start() built the server and the hints from
+    std::unique_ptr<std::thread> mLanWatchThread;
+    bool lanRefresh(const char* why);    // look again; true when something changed
+    void lanPush();                      // connection server + hairpin hint take the current values
+    void lanReportPeers();               // log connected players whose class no longer fits
+    void lanLookBeforeJoin(const void* sockaddr);
+    void lanWatchThreadMain();
+    std::string advertisedLanHost() const { std::lock_guard<std::mutex> l(mLanMutex); return mAdvertisedLanHost; }
+    void refreshGatewayAndHint(bool atStart);
     // Addresses advertised in LOGIN when
     // the hub reaches its built-in server over loopback (see resolveAdvertisedAddresses).
     std::string mAdvertisedLanHost;
@@ -1703,7 +1730,7 @@ private:
     std::string mHairpinGatewayIp, mHairpinPublicIp;
     std::map<std::string, std::string> mJoinIpByUser;   // address each member's server connection came from
     std::string hairpinViaFor(const std::string& user, const std::string& peerIp);
-    void sendLanHint(const struct sockaddr* to, socklen_t tolen);
+    void sendLanHint(const struct sockaddr* to, socklen_t tolen, const std::string& lanHost);
     // Install ids as players report them: queued by the receive thread, handled on the client thread.
     struct PlayerIdNote { std::string user, id; struct sockaddr_storage addr; socklen_t addrlen;
                           bool checkId = false; PlayerApp app; };   // checkId: a new install id to check against the removals

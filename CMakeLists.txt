@@ -720,6 +720,15 @@ if (APPLE)
     endif()
 endif()
 
+# Hub LAN choice: plain logic, no network needed
+if (BUILD_TESTING)
+    add_executable(HubLanTests Source/SonobusHubLanTestsMain.cpp Source/SonobusHubLan.cpp)
+    target_compile_definitions(HubLanTests PRIVATE HUBLAN_NO_PLATFORM=1)
+    target_compile_features(HubLanTests PRIVATE cxx_std_17)
+    add_test(NAME HubLanTests COMMAND HubLanTests)
+    set_tests_properties(HubLanTests PROPERTIES LABELS "hub;unit")
+endif()
+
 # Hosted-path unit tests
 if (BUILD_TESTING)
     add_executable(HostedPathUnitTests
@@ -834,6 +843,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     Source/SonobusHubAccess.cpp
     Source/SonobusHubAccess.h
@@ -965,6 +976,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
@@ -1022,6 +1035,8 @@ target_sources(SonoBusHub PRIVATE
     Source/SonobusHubLayout.h
     Source/SonobusHubRename.cpp
     Source/SonobusHubRename.h
+    Source/SonobusHubLan.cpp
+    Source/SonobusHubLan.h
     Source/SonobusHubWebIcon.h
     Source/SonobusHubAccess.cpp
     Source/SonobusHubAccess.h
@@ -1029,6 +1044,8 @@ target_sources(SonoBusHub PRIVATE
     Source/ScreenReaderAnnouncer.h
     Source/ScreenReaderWindows.cpp
     Source/SonobusHubCompat.h
+    Source/SonobusHubService.cpp
+    Source/SonobusHubService.h
     deps/aoo/lib/src/source.cpp
     deps/aoo/lib/src/sink.cpp
     deps/aoo/lib/src/common.cpp
@@ -1051,7 +1068,7 @@ target_link_directories(SonoBusHub PRIVATE $<$<CONFIG:Debug>:${CMAKE_CURRENT_SOU
 target_compile_definitions(SonoBusHub PRIVATE _USE_MATH_DEFINES NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
 # SONOBUS_PLUS_BUILD / _COMMIT: the About window reads them where a Mac reads Info.plist
 target_compile_definitions(SonoBusHub PRIVATE USE_CODEC_OPUS=1 AOO_TIMEFILTER_CHECK=0 AOO_STATIC SONOBUS_HUB_WEB_VERSION="${DISPLAY_VERSION}" SONOBUS_HUB_VERSION="${SONOBUS_HUB_VERSION}" SONOBUS_HUB_BUILD="${SONOBUS_HUB_BUILD}" SONOBUS_HUB_COMMIT="${SONOBUS_HUB_COMMIT}" SONOBUS_PLUS_BUILD="${SONOBUS_HUB_BUILD}" SONOBUS_PLUS_COMMIT="${SONOBUS_HUB_COMMIT}" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
-target_link_libraries(SonoBusHub PRIVATE juce::juce_gui_extra juce::juce_gui_basics juce::juce_graphics juce::juce_events juce::juce_core juce::juce_data_structures juce::juce_cryptography juce::juce_recommended_config_flags opus ws2_32 iphlpapi winmm avrt)   # cryptography: the update checksum
+target_link_libraries(SonoBusHub PRIVATE juce::juce_gui_extra juce::juce_gui_basics juce::juce_graphics juce::juce_events juce::juce_core juce::juce_data_structures juce::juce_cryptography juce::juce_recommended_config_flags opus ws2_32 iphlpapi winmm avrt userenv)   # cryptography: the update checksum; userenv: the service account's profile
 # A windowed program that keeps the standard main(); the headless mode attaches to the console it was started from.
 target_link_options(SonoBusHub PRIVATE /ENTRY:mainCRTStartup)
 set_target_properties(SonoBusHub PROPERTIES OUTPUT_NAME "sonobus-rp-hub")

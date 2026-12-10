@@ -160,6 +160,7 @@ public:
     int32_t quit() override;
 
     void sb_wake() { signal(); }   // run loop picks up pending kicks
+    const std::string& sb_hub_local_ip() const { return sb_hub_local_ip_; }   // server thread only
 
     int32_t events_available() override;
 
@@ -212,6 +213,7 @@ private:
     bool lan_subnet_set_ = false;
     uint32_t lan_subnet_net_ = 0;
     uint32_t lan_subnet_mask_ = 0;
+    std::string sb_hub_local_ip_;   // set by a LAN change after start; empty = what the hub logged in with
     // queues
     lockfree::queue<std::unique_ptr<icommand>> commands_;
     lockfree::queue<std::unique_ptr<ievent>> events_;

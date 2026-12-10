@@ -24,6 +24,7 @@
 #include "SonobusHubSettings.h"
 #include "SonobusHubUpdater.h"
 #include "SonobusHubRename.h"
+#include "SonobusHubService.h"
 #include "SonobusHubGeo.h"
 #include "SonobusHubWeb.h"   // Status page
 #include "SonobusHubDirectory.h"   // Stage directory listing
@@ -92,6 +93,10 @@ static void printUsage(const char* progname) {
               << "                          Download a hub package, install it over this copy, and exit\n"
               << "  --allow-firewall        Windows: allow this program in Windows Firewall (asks for an\n"
               << "                          administrator), then exit\n"
+              << "  --install-service       Windows: run this hub as a Windows service (asks for an\n"
+              << "                          administrator). It starts with the computer, with nobody signed\n"
+              << "                          in, uses this user's settings and is managed on its web page\n"
+              << "  --remove-service        Windows: stop and remove that service\n"
               << "  --help                  Show this help\n"
               << "  --nogui                 Mac and Windows: run without a window (Linux never opens one)\n\n"
               << "Settings file:\n"
@@ -170,6 +175,7 @@ static bool parseArgs(int argc, char* argv[], HubLaunchArgs& a, bool& nogui, std
         if (arg == "--help" || arg == "-h") { printUsage(argv[0]); return false; }
         else if (arg == "--setup") { }   // handled in main()
         else if (arg == "--nogui") nogui = true;
+        else if (arg == "--service-hub") nogui = true;   // the hub the Windows service runs; see main()
         else if (arg == "--group" && i + 1 < argc) { a.groupName = argv[++i]; pin("group"); }
         else if (arg == "--group-password" && i + 1 < argc) { a.groupPassword = argv[++i]; pin("group_password"); }
         else if (arg == "--udp-port" && i + 1 < argc) { a.udpPort = std::atoi(argv[++i]); pin("udp_port"); }
@@ -326,6 +332,9 @@ static int runSetup(HubLaunchArgs& a, const HubSettingsMeta& meta) {
     return 0;
 }
 
+#if defined(_WIN32)
+static std::string gPowerLine;   // said again once the log file is open: a service has no console
+#endif
 static std::atomic<bool> gRelaunchSelf{false};   // a stage restarts itself: nothing else would start it again
 
 static int runHeadless(HubLaunchArgs a, const juce::File& settingsFile, const std::vector<std::string>& argvIn) {   // By value — the web Settings page edits it
@@ -449,10 +458,16 @@ int main(int argc, char* argv[]) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     hs::installLineLog();
+#if defined(_WIN32)
+    // The service process: before anything looks at the data folder (it is given on this command line).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--service") return sb_hub_gui::hub_service::run(argc, argv);
+#endif
 #if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--nogui" || arg == "--setup" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "--install-update" || arg == "--allow-firewall") {
+        if (arg == "--nogui" || arg == "--setup" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "--install-update" || arg == "--allow-firewall"
+            || arg == "--install-service" || arg == "--remove-service") {
             attachParentConsole();
             break;
         }
@@ -488,6 +503,20 @@ int main(int argc, char* argv[]) {
 #if defined(_WIN32)
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--allow-firewall") return sb_hub_gui::hub_rename::allowInFirewall();
+    {
+        bool asAdmin = false, serviceHub = false;
+        juce::String forUser;
+        for (int i = 1; i < argc; ++i) {
+            if (std::string(argv[i]) == "--as-administrator") asAdmin = true;
+            if (std::string(argv[i]) == "--for-user" && i + 1 < argc) forUser = juce::String::fromUTF8(argv[i + 1]);
+            if (std::string(argv[i]) == "--service-hub") serviceHub = true;
+        }
+        for (int i = 1; i < argc; ++i) {
+            if (std::string(argv[i]) == "--install-service") return sb_hub_gui::hub_service::install(settingsFile, asAdmin, forUser);
+            if (std::string(argv[i]) == "--remove-service") return sb_hub_gui::hub_service::remove(asAdmin);
+        }
+        hs::setServiceHub(serviceHub);
+    }
 #endif
     waitForPidExit(waitPid);
     {
@@ -555,7 +584,8 @@ int main(int argc, char* argv[]) {
         };
         const bool speed = optOut(PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
         const bool timer = optOut(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);   // Windows 11; refused on Windows 10
-        std::cout << "[HUB] power throttling off: speed " << (speed ? "yes" : "no") << ", timer " << (timer ? "yes" : "no (Windows 10: the timer is shared)") << "\n";
+        gPowerLine = std::string("[HUB] power throttling off: speed ") + (speed ? "yes" : "no") + ", timer " + (timer ? "yes" : "no (Windows 10: the timer is shared)") + "\n";
+        std::cout << gPowerLine;
     }
 #endif
 
@@ -577,6 +607,11 @@ int main(int argc, char* argv[]) {
 #if defined(_WIN32) && !defined(SONOBUS_HUB_NOGUI)
     const bool noDesktop = !nogui && !sessionHasDesktop();
     if (noDesktop) nogui = true;
+    // The service already runs this hub: a second copy with a window would only fail on its ports.
+    if (!nogui && !setup && !noSettings && sb_hub_gui::hub_service::runsFolder(hs::dataDir())) {
+        sb_hub_gui::hub_service::tellWindowUser(a.webPort);
+        return 0;
+    }
 #endif
 
     if (setup) return runSetup(a, meta);
@@ -619,6 +654,19 @@ int main(int argc, char* argv[]) {
 #endif
 #if defined(_WIN32)
     if (!hs::isStage()) sb_hub_gui::hub_rename::checkFirewall(!nogui);   // before the ports open
+    if (hs::isServiceHub()) {
+        std::cout << gPowerLine;
+        // No window to manage it with: the web page is always on, as on a Linux hub.
+        if (a.webPort <= 0) {
+            a.webPort = hs::serviceWebPort(a);
+            std::cout << "[HUB-SERVICE] web_port is 0, but a hub run as a service always has its web page: using port " << a.webPort << " for this run\n";
+        }
+        std::cout << "[HUB-SERVICE] this hub is run by the Windows service \"SonoBus RP Hub\". Manage it on its web page: http://localhost:" << a.webPort
+                  << "/ (from another computer: http://<this PC's address>:" << a.webPort << "/)\n";
+        if (a.webPassword.empty())
+            std::cout << "[HUB-SERVICE] NO web page password is set, so the web page stays off and this hub cannot be managed. Set \"web_password\" in "
+                      << meta.file.getFullPathName() << " and restart the service\n";
+    }
 #endif
 
     // This hub's identity at the stage directory: created once, kept in the settings file.
