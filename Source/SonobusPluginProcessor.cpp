@@ -20281,6 +20281,9 @@ static String videoLinkBeDirectorKey("beDir");
 static String videoLinkLargeShareKey("largeShare");
 static String videoLinkPushViewModeKey("pushViewMode");
 static String videoLinkScreenShareParamsKey("screenShare");
+static String videoLinkResolutionKey("resolution");
+static String videoLinkFrameRateKey("frameRate");
+static String videoLinkBitrateKey("videoBitrate");
 
 ValueTree SonobusAudioProcessor::VideoLinkInfo::getValueTree() const
 {
@@ -20293,6 +20296,9 @@ ValueTree SonobusAudioProcessor::VideoLinkInfo::getValueTree() const
     item.setProperty(videoLinkBeDirectorKey, beDirector, nullptr);
     item.setProperty(videoLinkLargeShareKey, largeShare, nullptr);
     item.setProperty(videoLinkPushViewModeKey, pushViewMode, nullptr);
+    item.setProperty(videoLinkResolutionKey, resolution, nullptr);
+    item.setProperty(videoLinkFrameRateKey, frameRate, nullptr);
+    item.setProperty(videoLinkBitrateKey, videoBitrateKbps, nullptr);
 
     return item;
 }
@@ -20306,6 +20312,9 @@ void SonobusAudioProcessor::VideoLinkInfo::setFromValueTree(const ValueTree & it
     beDirector = item.getProperty(videoLinkBeDirectorKey, beDirector);
     largeShare = item.getProperty(videoLinkLargeShareKey, largeShare);
     pushViewMode = item.getProperty(videoLinkPushViewModeKey, pushViewMode);
+    resolution = jlimit(0, 2, (int) item.getProperty(videoLinkResolutionKey, resolution));
+    frameRate = ((int) item.getProperty(videoLinkFrameRateKey, frameRate)) >= 60 ? 60 : 30;
+    videoBitrateKbps = jlimit(500, 20000, (int) item.getProperty(videoLinkBitrateKey, videoBitrateKbps));
 }
 
 
