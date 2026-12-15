@@ -35,6 +35,7 @@
 #include <iostream>
 #include "JuceHeader.h"
 #include "SbDataPaths.h"
+#include "ScreenReaderAnnouncer.h"   // before the plugin client headers below: on Windows and Mac they define Component as a macro
 #if SONOBUSPLUS_BUILD
 bool sbDefaultRouteIsWifi (std::string& name);   // SbNetCheck.cpp
 #endif
