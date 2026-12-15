@@ -120,14 +120,16 @@ std::string HubStageDirectory::checkinJson() {
     const auto snap = mHub.snapshotForUI();
     const bool locked = !snap.groupPassword.empty();
     const bool showNames = st.names == 1 || (st.names == 0 && !locked);
-    std::string players, instruments;   // always sent; names_public says whether the public list may show them
+    std::string players, instruments;   // sent only when the stage shows its names; a stage that hides them sends the count
     std::string onStage, pings, channels;   // per player, from what the hub already knows: seconds on stage, ping in ms (null unknown), channels sent
     std::string versions, systems, daws;    // per player, the app as it reported it (for the directory operator; "" = not reported)
     const int64_t nowMs = juce::Time::currentTimeMillis();
     for (const auto& p : snap.peers) {
-        const char* sep = players.empty() ? "" : ",";
-        players += sep + jsonText(juce::String::fromUTF8(p.shown().c_str()).substring(0, 30).toStdString());
-        instruments += sep + jsonText(p.clientInstrument);
+        const char* sep = onStage.empty() ? "" : ",";
+        if (showNames) {
+            players += sep + jsonText(juce::String::fromUTF8(p.shown().c_str()).substring(0, 30).toStdString());
+            instruments += sep + jsonText(p.clientInstrument);
+        }
         const float rtt = p.smoothedRttMs > 0.0f ? p.smoothedRttMs : p.smoothedRttUpMs;   // the round trip the player's own header shows
         // Unknown is "null": the directory keeps only real numbers and would turn a -1 into 0.
         onStage += sep + (p.joinedAtMs > 0 ? std::to_string((long long) juce::jlimit((int64_t) 0, (int64_t) 8640000, (nowMs - p.joinedAtMs) / 1000)) : std::string("null"));

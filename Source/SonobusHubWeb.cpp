@@ -1530,7 +1530,7 @@ std::string SonobusHubWeb::applySettings(const std::string& body, bool& ok) {
 // ─── player locations (lookup lives in SonobusHubGeo.cpp, shared with the Mac GUI) ──
 bool SonobusHubWeb::geoEnabled() const {
     std::lock_guard<std::mutex> g(mSettingsLock);
-    return mArgs ? mArgs->geoip : true;
+    return mArgs ? mArgs->geoip : false;
 }
 
 std::string SonobusHubWeb::locationFor(const std::string& ip, bool lan) const {

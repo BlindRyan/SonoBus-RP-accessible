@@ -1048,6 +1048,7 @@ private:
     void sessionBegin(const std::string& group, const std::string& password);   // called by start(): open/update the record for `group`
     SessionRecord* currentSessionLocked();        // under mRecentMutex; nullptr before start()
     void sessionsSaveLocked() const;              // under mRecentMutex
+    bool forgetOldAddressesLocked();              // under mRecentMutex; true = a stage list changed and wants saving
     mutable std::mutex mRecentMutex;
     std::deque<SessionRecord> mSessions;          // least recently used first, current/newest last
     std::vector<RecentPlayer> mHistory;           // previous players, least recently joined first (under mRecentMutex)

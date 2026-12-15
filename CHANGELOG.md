@@ -2,6 +2,19 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-15
+
+### SonoBus RP Hub 1.4.0 (Mac, Linux, Windows)
+
+Privacy defaults, tightened. Nothing changes in the audio.
+
+- A player's network address stays with the hub. The original SonoBus design shares addresses between players so they can connect directly; with a hub carrying the audio, that is not needed.
+- "Player locations" (city and state of each outside player, shown to the host) is the host's choice and starts switched off. When on, the hub looks the city up at ip-api.com using the player's network address. This update switches it off once; turn it on in Settings if you want it.
+- The hub keeps a player's network address for 30 days after the last visit. Names stay in the Previous players and stage lists, and players you removed stay removed.
+- The hub's log starts a new file every 30 days and keeps one earlier file.
+- A stage that hides its player names keeps them on the hub; they are not sent to the stage directory.
+- The logs zip for support shows tags (addr-1, addr-2, ...) in place of public network addresses.
+
 ## 2026-12-10
 
 ### SonoBus RP 1.4.4 (Mac, Linux, Windows)
