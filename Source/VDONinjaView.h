@@ -14,6 +14,7 @@
 
 #include "SonobusPluginProcessor.h"
 #include "SbTextFit.h"
+#include "ScreenReaderAnnouncer.h"
 
 //==============================================================================
 /*
@@ -34,6 +35,7 @@ public:
             processor.getVideoLinkInfo().roomMode = true;
             updateState();
             resized();
+            speakSoon(roomInfoLabel.getText());
         };
         
         pushViewButton.setButtonText(TRANS("Push/View"));
@@ -45,6 +47,7 @@ public:
             updateState();
             resized();
             if (onRowsChanged) onRowsChanged();
+            speakSoon(roomInfoLabel.getText());
         };
 
 
@@ -180,6 +183,8 @@ public:
         customFieldEditor.onTextChange = [this] () {
             processor.getVideoLinkInfo().extraParams = customFieldEditor.getText();
             refreshURL();
+            // Spoken once the typing pauses; an empty text cancels a message that no longer holds
+            if (customFieldEditor.hasKeyboardFocus(true)) speakSoon(droppedText(), 1200);
         };
         
         urlEditor.setReadOnly(true);
@@ -423,6 +428,7 @@ public:
     void choiceButtonSelected(SonoChoiceButton *comp, int index, int ident) override
     {
         auto & state = processor.getVideoLinkInfo();
+        const String uploadBefore = uploadLabel.getText();
         if (comp == &resolutionButton)     state.resolution = ident;
         else if (comp == &frameRateButton) state.frameRate = ident;
         else if (comp == &bitrateButton)   state.videoBitrateKbps = ident;
@@ -431,6 +437,8 @@ public:
         advancedButton.setEnabled(advancedAtDefault(state));
         updateUploadText();
         refreshURL();
+        // After the new choice itself has been read
+        if (uploadLabel.getText() != uploadBefore) speakSoon(uploadLabel.getText());
     }
 
     // The fold stays open while anything inside it is away from its default.
@@ -443,19 +451,38 @@ public:
         return showAdvanced || !advancedAtDefault(state);
     }
 
+    // What was left out of the Extra field, or empty.
+    String droppedText() const
+    {
+        if (droppedExtra.isEmpty()) return {};
+        return TRANS("Left out of Extra (the buttons above set it): KEYS").replace("KEYS", droppedExtra.joinIntoString(", "));
+    }
+
     void updateUploadText()
     {
         const auto & state = processor.getVideoLinkInfo();
-        if (state.pushViewMode == SonobusAudioProcessor::VideoLinkInfo::ViewOnly) {
-            uploadLabel.setText(TRANS("View only: you send no video."), dontSendNotification);
-            return;
-        }
-        String text = TRANS("At most MBPS Mbps upload for each player watching you.")
-                          .replace("MBPS", String(state.videoBitrateKbps / 1000.0, state.videoBitrateKbps % 1000 ? 1 : 0));
-        if (droppedExtra.size() > 0) {
-            text << "  " << TRANS("Left out of Extra (the buttons above set it): KEYS").replace("KEYS", droppedExtra.joinIntoString(", "));
-        }
-        uploadLabel.setText(text, dontSendNotification);
+        const bool viewOnly = state.pushViewMode == SonobusAudioProcessor::VideoLinkInfo::ViewOnly;
+        const String upload = viewOnly ? TRANS("View only: you send no video.")
+                                       : TRANS("At most MBPS Mbps upload for each player watching you.")
+                                             .replace("MBPS", String(state.videoBitrateKbps / 1000.0, state.videoBitrateKbps % 1000 ? 1 : 0));
+        const String dropped = droppedText();
+        uploadLabel.setText(viewOnly || dropped.isEmpty() ? upload : upload + "  " + dropped, dontSendNotification);
+
+        // The line is plain text, not a Tab stop: screen readers get it with the controls it is about
+        bitrateButton.setDescription(upload);
+        customFieldEditor.setDescription(dropped);
+    }
+
+    // Speaks text to a screen reader after a pause, so it follows what the reader says about the control itself.
+    // Only the last one counts.
+    void speakSoon(const String & text, int delayMs = 700)
+    {
+        const int number = ++speakCount;
+        Component::SafePointer<VDONinjaView> safe(this);
+        Timer::callAfterDelay(delayMs, [safe, number, text]() {
+            if (safe != nullptr && safe->speakCount == number && safe->isShowing())
+                ScreenReaderAnnouncer::announce(safe.getComponent(), text, false);
+        });
     }
     
     void updateState() {
@@ -492,6 +519,7 @@ public:
                               ? TRANS("Everyone on this stage who opens video joins the same video room")
                               : TRANS("Push/View is on (see Advanced): a fixed list of players, not the video room. A player who joins later is not seen."),
                               dontSendNotification);
+        openLinkButton.setDescription(roomInfoLabel.getText());   // plain text beside it, no Tab stop
         //largescreenButton.setVisible(state.screenShareMode);
         //shareOnlyButton.setVisible(!state.roomMode);
 
@@ -682,6 +710,7 @@ private:
     SonoChoiceButton bitrateButton;
     Label uploadLabel;
     StringArray droppedExtra;
+    int speakCount = 0;
 
 
     TextButton   copyLinkButton;
