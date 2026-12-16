@@ -4538,6 +4538,19 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
             return;
         }
 
+        // Players show a chat line under its 'from' name, so a player may only sign with a name that is its own:
+        // the name it joined with or the name it is shown under now. "Hub" is the host's name and never a player's.
+        {
+            std::string shown;
+            { std::lock_guard<std::mutex> vl(sender->verLock); shown = sender->shownName; }
+            const bool own = from == sender->userName || (!shown.empty() && from == shown);
+            if (!own || hub_same_name(from, "Hub")) {
+                connLog("chat-refused", hubSockaddrInToString(sa_in), sender->userName, "",
+                        "chat signed '" + from + "', which is not this player's name: not passed on", true);
+                return;
+            }
+        }
+
         int forwarded = 0;
         for (auto& listener : snap) {
             if (!listener || listener->id == sender->id || !listener->active) continue;
@@ -8529,6 +8542,9 @@ void SonobusHubServer::setRemovedPlayersFile(const std::string& path) {
 
 std::string SonobusHubServer::stageJoinRefusal(const std::string& ipRaw, const std::string& user, int othersInStage) {
     const std::string ip = hub_plain_ip(ipRaw);
+    // "Hub" is the name the host's own messages carry; a player with that name could speak as the host.
+    if (hub_same_name(user, "Hub"))
+        return "The name \"" + user + "\" is kept for the stage host. Please choose another name.";
     // Without a public address a player on the internet could only be told 127.0.0.1. Players on private
     // addresses (the hub's own network) are not affected.
     if (mPublicUnknown.load()) {
