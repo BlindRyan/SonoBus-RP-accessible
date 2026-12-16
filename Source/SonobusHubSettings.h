@@ -114,7 +114,7 @@ struct HubLaunchArgs {
     int aooSlackBlocks = 0;    // SB_AOO_SLACK_BLOCKS  hidden depth above the pin (blocks)
     int aooBlockqExtra = 8;    // SB_AOO_BLOCKQ_EXTRA  blockqueue headroom (blocks)
     int aooHandoff = 1;        // SB_AOO_HANDOFF       lead hand-off (audioqueue cap = target + bq)
-    bool geoip = true;         // Look up each WAN player's city/state (ip-api.com) for the status page
+    bool geoip = false;        // Look up each WAN player's city/state (ip-api.com) for the status page; the host's choice
     // Stage limits and the stage directory. Live: they apply on Save. `location` is the stage's city.
     int maxPlayers = 20;       // 0 = no limit
     int maxChannels = 12;      // per player; 0 = no limit
@@ -183,6 +183,7 @@ void applyDefaults(HubLaunchArgs& a);    // fills values that depend on the mach
 void migrateOldDataDir();                // call once, before anything reads dataDir()
 const char* tipFor(const std::string& key);
 void rotateLogIfLarge(const std::string& path);
+bool logWantsRotation(const std::string& path);   // 50 MB or 30 days old; also deletes a set-aside log older than 30 days
 
 // dataDir()/hub_settings.json (directory created on save).
 juce::File defaultFile();

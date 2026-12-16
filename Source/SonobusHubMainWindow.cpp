@@ -3321,7 +3321,7 @@ void HubContent::timerCallback() {
     mSettings.setGenreChoices(juce::String::fromUTF8(hub_settings::stageGenreChoices().c_str()));
     if (mLogFile != juce::File() && ++mLogCheckTicks >= 600) {
         mLogCheckTicks = 0;
-        if (mLogFile.getSize() >= 50 * 1024 * 1024) hub_settings::redirectLogFile(mLogFile.getFullPathName().toStdString());
+        if (const auto lf = mLogFile.getFullPathName().toStdString(); hub_settings::logWantsRotation(lf)) hub_settings::redirectLogFile(lf);
     }
     if (mUpdateCheck) {
         const auto info = mUpdateCheck->info();

@@ -385,7 +385,7 @@ const char* tipFor(const std::string& key) {
         { "stage_genre",        "The genre shown in the stage directory." },
         { "stage_description",  "One line shown in the stage directory, up to 160 characters." },
         { "stage_country",      "The two-letter country code shown in the stage directory, for example US, CA, GB or DE. Players can sort and filter the stage list by it." },
-        { "stage_names",        "Who sees player names in the stage directory. Automatic shows them when the stage has no password and hides them from the public when it has one. The directory's operator always sees them." },
+        { "stage_names",        "Who sees player names in the stage directory. Automatic shows them when the stage has no password and hides them when it has one. Hidden names are not sent to the directory." },
         { "samplerate",         "The sample rate of the session. Every player follows the hub." },
         { "blocksize",          "Audio block size. Smaller blocks mean lower latency and a heavier load on every machine." },
         { "log_file",           "Where the hub writes its log. It starts a new file when this one reaches 50 MB." },
@@ -394,7 +394,7 @@ const char* tipFor(const std::string& key) {
         { "location",           "The stage's city, shown on the web page and in the stage directory. Required to list the stage." },
         { "location_city",      "The stage's city, shown on the web page and in the stage directory." },
         { "location_region",    "The state, province or region of that city. For the United States and Canada the two-letter code, for example GA or ON; elsewhere as you write it, for example HE or Hessen." },
-        { "geoip",              "Shows each outside player's city and state. Their public IP address is sent to ip-api.com for the lookup." },
+        { "geoip",              "Shows each outside player's city and state. Off unless you turn it on: for the lookup the player's public IP address is sent to the service ip-api.com." },
         { "sink_buffer_lan_ms", "How much audio the hub holds for each player on your local network. Blank uses the default of 1.33 ms." },
         { "pace_spread",        "Spreads the hub's outgoing packets across this share of each audio block." },
         { "redundancy_wan",     "How many copies of each packet go to outside players. More copies survive loss but use more bandwidth." },
@@ -616,10 +616,14 @@ std::vector<std::string> diffKeys(const HubLaunchArgs& x, const HubLaunchArgs& y
 }
 
 // ─── JSON ─────────────────────────────────────────────────────────────────────
+// Schema 2: the city lookup is the host's choice. A file written before that has it switched off once.
+static constexpr int kSettingsSchema = 2;
+static std::atomic<bool> gLocationsNotice{false};
+
 juce::String toJson(const HubLaunchArgs& a) {
     auto* obj = new juce::DynamicObject();
     juce::var root(obj);   // takes ownership (ReferenceCountedObject)
-    obj->setProperty("_schema", 1);
+    obj->setProperty("_schema", kSettingsSchema);
     obj->setProperty("_comment", "SonoBus RP hub settings. Precedence: CLI args > launch env (aoo_*) > this file > built-in defaults. "
                                  "Edit from the hub GUI Settings tab (Save / Save & Restart hub) or by hand; see `sonobus-rp-hub --help`.");
     for (auto& b : bindings()) {
@@ -669,6 +673,10 @@ bool load(const juce::File& f, HubLaunchArgs& a, std::string& err) {
             }, b.member);
         }
         if (!ok) { if (!bad.empty()) bad += ", "; bad += b.info.key; }
+    }
+    if (int schema = 1; (!varToInt(obj->getProperty("_schema"), schema) || schema < 2) && tmp.geoip) {
+        tmp.geoip = false;
+        gLocationsNotice.store(true);   // said once, in the log (see redirectLogFile)
     }
     // The port checker has no user setting, so a saved address from an older version must not pin it.
     tmp.portCheckHelper = HubLaunchArgs().portCheckHelper;
@@ -851,11 +859,30 @@ void resolveServerEndpoint(const HubLaunchArgs& a, std::string& host, int& port)
     port = a.localServerPort;
 }
 
-void rotateLogIfLarge(const std::string& path) {
-    constexpr int64_t kMaxLogBytes = 50 * 1024 * 1024;
+// The log starts a new file at 50 MB or after 30 days, and the file before it is deleted 30 days later, so no
+// line (player names and addresses are in them) is kept for more than about 60 days. "<log>.since" holds the
+// time the current file was started; a log without it is from an older version and is set aside at once.
+static constexpr int64_t kMaxLogBytes = 50 * 1024 * 1024;
+static constexpr int64_t kMaxLogAgeMs = 30LL * 24 * 3600 * 1000;
+static juce::File logSinceFile(const juce::File& logFile) { return juce::File(logFile.getFullPathName() + ".since"); }
+
+bool logWantsRotation(const std::string& path) {
+    if (path.empty()) return false;
     const juce::File logFile(juce::String::fromUTF8(path.c_str()));
-    if (logFile.getSize() < kMaxLogBytes) return;
-    logFile.moveFileTo(juce::File(logFile.getFullPathName() + ".1"));
+    const juce::int64 now = juce::Time::currentTimeMillis();
+    const juce::File old(logFile.getFullPathName() + ".1");
+    if (old.existsAsFile() && now - old.getLastModificationTime().toMilliseconds() > kMaxLogAgeMs) old.deleteFile();
+    if (!logFile.existsAsFile() || logFile.getSize() == 0) return false;
+    if (logFile.getSize() >= kMaxLogBytes) return true;
+    const juce::int64 since = logSinceFile(logFile).loadFileAsString().trim().getLargeIntValue();
+    return since <= 0 || now - since > kMaxLogAgeMs;
+}
+
+void rotateLogIfLarge(const std::string& path) {
+    const juce::File logFile(juce::String::fromUTF8(path.c_str()));
+    if (logWantsRotation(path)) logFile.moveFileTo(juce::File(logFile.getFullPathName() + ".1"));
+    if (!logFile.existsAsFile() || logFile.getSize() == 0 || !logSinceFile(logFile).existsAsFile())
+        logSinceFile(logFile).replaceWithText(juce::String(juce::Time::currentTimeMillis()));
 }
 
 namespace {
@@ -915,6 +942,9 @@ void redirectLogFile(const std::string& path) {
     if (freopen(path.c_str(), "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
 #endif
     std::cout << "[HUB] logging to " << path << "\n";
+    if (gLocationsNotice.exchange(false))
+        std::cout << "[HUB-SETTINGS] Player locations is now off unless you turn it on (it sends each outside player's address to ip-api.com). "
+                     "Switch it on in Settings if you want the cities back.\n";
 }
 
 // ─── relaunch ─────────────────────────────────────────────────────────────────

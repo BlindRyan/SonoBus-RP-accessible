@@ -401,8 +401,7 @@ static int runHeadless(HubLaunchArgs a, const juce::File& settingsFile, const st
         if (quitFile.existsAsFile()) { quitFile.deleteFile(); std::cout << "[HUB] QUIT file found, shutting down...\n"; break; }
         if (++logCheckTicks >= 600) {
             logCheckTicks = 0;
-            if (!a.logFile.empty() && juce::File(juce::String::fromUTF8(a.logFile.c_str())).getSize() >= 50 * 1024 * 1024)
-                hs::redirectLogFile(a.logFile);
+            if (hs::logWantsRotation(a.logFile)) hs::redirectLogFile(a.logFile);
         }
         int peers = hub.getNumConnectedPeers();
         if (peers != lastPeers) {

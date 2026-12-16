@@ -418,6 +418,10 @@ std::vector<std::string> g_sbKickNames;   // closed by the run loop, which owns 
 std::atomic<server*> g_sbServer{nullptr};
 std::atomic<int> g_sbStageMaxPlayers{0};
 std::atomic<int> g_sbStageMaxChannels{0};   // per player; 0 = no limit
+// A hub stage relays every stream, so players never need each other's address: they are told a placeholder.
+// A stage whose players connect directly would set this.
+std::atomic<bool> g_sbSharePeerAddresses{false};
+std::atomic<bool> g_sbHubStage{false};   // a hub owns this server (set with the group policy)
 // A stage ping that reaches the hub through the hub's own router is answered with the hub's local address too
 std::mutex g_sbHubLanMutex;   // a LAN change asked for by the hub, applied by the run loop
 bool g_sbHubLanPending = false;
@@ -577,6 +581,21 @@ static bool is_loopback_name(const std::string& n){
     return n == "::1" || n.rfind("127.", 0) == 0;
 }
 
+// SB_HUB_PEER_ADDRS=1 (default 0): tell players each other's real address, as a server without a hub does.
+static bool share_peer_addresses(){
+    static const bool forced = sb_switch_int("SB_HUB_PEER_ADDRS", 0) != 0;
+    if (forced || g_sbSharePeerAddresses.load(std::memory_order_relaxed)) return true;
+    return !g_sbHubStage.load(std::memory_order_relaxed);   // no hub: the players connect directly
+}
+
+// A placeholder for another player's address: one per name, in 0.0.0.0/8, which no system routes.
+static std::string placeholder_address(const std::string& user){
+    uint32_t h = 2166136261u;
+    for (unsigned char c : user) { h ^= c; h *= 16777619u; }
+    h &= 0xffffffu; if (h == 0) h = 1;
+    return "0." + std::to_string((h >> 16) & 0xff) + "." + std::to_string((h >> 8) & 0xff) + "." + std::to_string(h & 0xff);
+}
+
 bool server::is_lan_address(const ip_address &a) const
 {
     if (!lan_subnet_set_) return false;
@@ -606,15 +625,17 @@ void server::on_user_joined_group(user& usr, group& grp){
     // 2) send existing group members to the new member
     for (auto& peer : grp.users()){
         if (peer.get() != &usr){
-            std::cerr << "[SRV]   notifying '" << peer->name << "' about '" << usr.name
-                      << "' at " << usr.endpoint->public_address.name() << ":"
-                      << usr.endpoint->public_address.port() << "\n";
-            std::cerr << "[SRV]   notifying '" << usr.name << "' about '" << peer->name
-                      << "' at " << peer->endpoint->public_address.name() << ":"
-                      << peer->endpoint->public_address.port() << "\n";
+            {
+                const bool real = share_peer_addresses() || peer->name == kSbHubUser || usr.name == kSbHubUser;
+                auto at = [&](user& u) { return real ? u.endpoint->public_address.name() + ":" + std::to_string(u.endpoint->public_address.port())
+                                                     : std::string("a placeholder (") + placeholder_address(u.name) + ")"; };
+                std::cerr << "[SRV]   notifying '" << peer->name << "' about '" << usr.name << "' at " << at(usr) << "\n";
+                std::cerr << "[SRV]   notifying '" << usr.name << "' about '" << peer->name << "' at " << at(*peer) << "\n";
+            }
             char buf[AOO_MAXPACKETSIZE];
 
-            auto notify = [&](client_endpoint* dest, user& u){
+            const bool share = share_peer_addresses();
+            auto notify = [&](client_endpoint* dest, const user& to, user& u){
                 auto e = u.endpoint;
 
                 // Per-peer LAN/WAN classification: a recipient on the configured LAN subnet gets the source
@@ -628,9 +649,14 @@ void server::on_user_joined_group(user& usr, group& grp){
                 // Otherwise it gets a LAN player's hairpinned router address and its UDP link to that player times out.
                 const std::string dest_name = dest->source_addr().name();
                 const bool dest_is_loopback = is_loopback_name(dest_name);
-                // Both on this machine: one loopback address each way. The UDP port is the same on every local
-                // address (one socket, no NAT), so the claimed port is kept.
-                if (loopback_peers_fix() && dest_is_loopback && is_loopback_name(e->source_addr().name())) {
+                // The hub needs every player's address and every player needs the hub's. Nobody else needs any.
+                const bool hide = !share && u.name != kSbHubUser && to.name != kSbHubUser;
+                if (hide) {
+                    pub_name = loc_name = placeholder_address(u.name);
+                    pub_port = loc_port = 9;
+                } else if (loopback_peers_fix() && dest_is_loopback && is_loopback_name(e->source_addr().name())) {
+                    // Both on this machine: one loopback address each way. The UDP port is the same on every local
+                    // address (one socket, no NAT), so the claimed port is kept.
                     pub_name = loc_name = "127.0.0.1";
                     pub_port = loc_port = loc_port > 0 ? loc_port : pub_port;
                     std::cerr << "[SRV]     loopback recipient '" << dest_name
@@ -658,10 +684,10 @@ void server::on_user_joined_group(user& usr, group& grp){
             };
 
             // notify new member
-            notify(usr.endpoint, *peer);
+            notify(usr.endpoint, usr, *peer);
 
             // notify existing member
-            notify(peer->endpoint, usr);
+            notify(peer->endpoint, *peer, usr);
 
         }
     }
@@ -1714,6 +1740,7 @@ extern "C" uint32_t aoo_sb_fwprobe_server_hits(){
 extern "C" void aoo_sb_set_group_policy(const char* name, const char* pwd){   // Name == nullptr -> off
     std::lock_guard<std::mutex> lk(aoo::net::g_sbGroupPolicyMutex);
     aoo::net::g_sbGroupPolicyOn = name != nullptr;
+    aoo::net::g_sbHubStage.store(name != nullptr, std::memory_order_relaxed);
     aoo::net::g_sbGroupPolicyName = name ? name : "";
     aoo::net::g_sbGroupPolicyPwd = aoo::net::encrypt(pwd ? pwd : "");   // compare like the wire: MD5 hex of the password
     aoo::net::g_sbGroupPolicyOpen = (pwd == nullptr || *pwd == 0);
@@ -1743,6 +1770,9 @@ extern "C" void aoo_sb_set_hub_lan(const char* cidr, const char* hubLocalIp){
         aoo::net::g_sbHubLanPending = true;
     }
     if (auto s = aoo::net::g_sbServer.load(std::memory_order_acquire)) s->sb_wake();
+}
+extern "C" void aoo_sb_set_share_peer_addresses(int on){   // for a stage whose players connect directly
+    aoo::net::g_sbSharePeerAddresses.store(on != 0, std::memory_order_relaxed);
 }
 extern "C" void aoo_sb_set_stage_max_players(int n){
     aoo::net::g_sbStageMaxPlayers.store(n, std::memory_order_relaxed);

@@ -9,6 +9,8 @@
 #include <cctype>
 #include <cstring>
 #include <ctime>
+#include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -82,10 +84,63 @@ void maskInto(const char* s, size_t n, std::string& out) {
     out.append(s + copied, n - copied);
 }
 
+// Public network addresses in the text become tags: the same address is the same tag in every file of one zip.
+// Addresses of a home network, of this computer and of link-local ranges stay, they identify nobody.
+struct AddressTags {
+    std::map<std::string, int> seen;
+    std::string tagFor(const std::string& ip) {
+        auto it = seen.find(ip);
+        if (it == seen.end()) it = seen.emplace(ip, (int) seen.size() + 1).first;
+        return "addr-" + std::to_string(it->second);
+    }
+};
+
+bool isPublicIpv4(const int o[4]) {
+    const int a = o[0], b = o[1];
+    if (a == 0 || a == 10 || a == 127 || a >= 224) return false;
+    if (a == 172 && b >= 16 && b <= 31) return false;
+    if (a == 192 && b == 168) return false;
+    if (a == 169 && b == 254) return false;
+    if (a == 100 && b >= 64 && b <= 127) return false;
+    return true;
+}
+
+// Appends `in` to `out` with every public IPv4 address replaced by its tag.
+void tagAddressesInto(const std::string& in, std::string& out, AddressTags& tags) {
+    const size_t n = in.size();
+    size_t copied = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isdigit((unsigned char) in[i])) continue;
+        if (i > 0 && (std::isdigit((unsigned char) in[i - 1]) || in[i - 1] == '.')) continue;   // inside a longer number
+        int o[4] = { 0, 0, 0, 0 };
+        size_t p = i;
+        bool ok = true;
+        for (int g = 0; g < 4 && ok; ++g) {
+            size_t d = p;
+            int v = 0;
+            while (d < n && d - p < 3 && std::isdigit((unsigned char) in[d])) v = v * 10 + (in[d++] - '0');
+            if (d == p || v > 255 || (d < n && std::isdigit((unsigned char) in[d]))) { ok = false; break; }
+            o[g] = v;
+            p = d;
+            if (g < 3) { if (p < n && in[p] == '.') ++p; else ok = false; }
+        }
+        if (ok && p + 1 < n && in[p] == '.' && std::isdigit((unsigned char) in[p + 1])) ok = false;   // five groups: not an address
+        if (!ok) { while (i + 1 < n && (std::isdigit((unsigned char) in[i + 1]) || in[i + 1] == '.')) ++i; continue; }
+        if (isPublicIpv4(o)) {
+            out.append(in, copied, i - copied);
+            out += tags.tagFor(in.substr(i, p - i));
+            copied = p;
+        }
+        i = p - 1;
+    }
+    out.append(in, copied, n - copied);
+}
+
 // A text file read line by line with its secrets masked, so the zip never holds them.
 class MaskedTextStream : public juce::InputStream {
 public:
-    MaskedTextStream(const juce::File& f, juce::int64 startAt, const std::atomic<bool>* cancel) : mIn(f), mCancel(cancel) {
+    MaskedTextStream(const juce::File& f, juce::int64 startAt, const std::atomic<bool>* cancel, std::shared_ptr<AddressTags> tags)
+        : mIn(f), mCancel(cancel), mTags(std::move(tags)) {
         if (!mIn.openedOk()) { mDone = true; return; }
         if (startAt > 0 && mIn.setPosition(startAt)) {   // start at the next whole line
             char c = 0;
@@ -127,7 +182,9 @@ private:
             while (start < end) {
                 const void* p = std::memchr(mCarry.data() + start, '\n', end - start);
                 const size_t lineEnd = p != nullptr ? (size_t) ((const char*) p - mCarry.data()) + 1 : end;
-                maskInto(mCarry.data() + start, lineEnd - start, mOut);
+                mLine.clear();
+                maskInto(mCarry.data() + start, lineEnd - start, mLine);
+                if (mTags) tagAddressesInto(mLine, mOut, *mTags); else mOut += mLine;
                 start = lineEnd;
             }
             mCarry.erase(0, end);
@@ -136,7 +193,8 @@ private:
     }
     juce::FileInputStream mIn;
     const std::atomic<bool>* mCancel;
-    std::string mCarry, mOut;
+    std::shared_ptr<AddressTags> mTags;
+    std::string mCarry, mOut, mLine;
     size_t mOutPos = 0;
     juce::int64 mPos = 0;
     bool mDone = false;
@@ -253,7 +311,8 @@ bool writeLogsZip(const Info& info, juce::OutputStream& out, std::string& err) {
     juce::StringArray notes;
     std::ostringstream about;
     about << "SonoBus RP Hub: logs for support\n"
-          << "No passwords are in this zip. Settings files are left out; passwords in log text are replaced by " << kMask << ".\n\n"
+          << "No passwords are in this zip. Settings files are left out; passwords in log text are replaced by " << kMask << ".\n"
+          << "Public network addresses are replaced by tags (addr-1, addr-2, ...). The same tag is the same address in every file here.\n\n"
           << "Hub version:  " << SONOBUS_HUB_VERSION << "  (build " << hubBuildId() << ", " << hubCommitId() << ")\n"
           << "System:       " << hubPlatformString() << "\n"
           << "Stage:        " << info.stageName << "\n"
@@ -302,8 +361,9 @@ bool writeLogsZip(const Info& info, juce::OutputStream& out, std::string& err) {
     juce::ZipFile::Builder zip;
     const std::string aboutText = about.str();
     zip.addEntry(new juce::MemoryInputStream(aboutText.data(), aboutText.size(), true), kCompression, "about.txt", now);
+    const auto tags = std::make_shared<AddressTags>();
     for (const auto& e : plan)
-        zip.addEntry(new MaskedTextStream(e.file, e.startAt, info.cancel), kCompression, e.stored, e.file.getLastModificationTime());
+        zip.addEntry(new MaskedTextStream(e.file, e.startAt, info.cancel, tags), kCompression, e.stored, e.file.getLastModificationTime());
 
     const bool written = zip.writeToStream(out, nullptr);
     out.flush();

@@ -1495,6 +1495,18 @@ std::string SonobusHubServer::playerAppText(const std::string& version, const st
 static constexpr size_t kHubMaxSessions = 50;
 static constexpr size_t kHubMaxSessionPlayers = 200;
 
+// A player's address is kept for 30 days after the player was last seen, then forgotten. The name stays in the lists.
+static constexpr int kHubForgetAddressDays = 30;
+static int hub_forget_addresses(std::vector<SonobusHubServer::RecentPlayer>& h, int64_t now) {
+    const int64_t cut = now - (int64_t) kHubForgetAddressDays * 24 * 3600 * 1000;
+    int n = 0;
+    for (auto& r : h) {
+        const bool connected = r.lastLeftMs < r.lastJoinMs;
+        if (!connected && !r.ip.empty() && std::max(r.lastJoinMs, r.lastLeftMs) < cut) { r.ip.clear(); ++n; }
+    }
+    return n;
+}
+
 // hub_sessions.json:
 // {"_schema":1,"sessions":[{"group":"g","password":"p","first":ms,"last":ms,"settings":{"key":"text",...},
 //                           "players":[{"user","ip","lan","first","join","left","joins"},...]}, ...]}
@@ -1555,10 +1567,24 @@ void SonobusHubServer::setSessionsFile(const std::string& path) {
     }
     while (mSessions.size() > kHubMaxSessions) mSessions.pop_front();
     std::cout << "[HUB-SESSION] " << mSessions.size() << " recent session(s) loaded from " << path << "\n";
+    if (forgetOldAddressesLocked()) sessionsSaveLocked();
 }
 void SonobusHubServer::setSessionSettingsSnapshot(std::vector<std::pair<std::string, std::string>> kv) {
     std::lock_guard<std::mutex> g(mRecentMutex);
     mSessionSettings = std::move(kv);
+}
+// Addresses of players not seen for 30 days leave the stage lists and the previous players list. Returns true when
+// a stage list changed (the caller saves it); the previous players file is written by its own thread.
+bool SonobusHubServer::forgetOldAddressesLocked() {
+    const int64_t now = hub_now_ms();
+    int stages = 0;
+    for (auto& sdesc : mSessions) stages += hub_forget_addresses(sdesc.players, now);
+    const int previous = hub_forget_addresses(mHistory, now);
+    if (previous > 0) mHistoryDirty.store(true, std::memory_order_relaxed);
+    if (stages + previous > 0)
+        std::cout << "[HUB-SESSION] forgot the address of " << (stages + previous) << " list entr" << (stages + previous == 1 ? "y" : "ies")
+                  << " not seen for " << kHubForgetAddressDays << " days (the names stay)\n";
+    return stages > 0;
 }
 SonobusHubServer::SessionRecord* SonobusHubServer::currentSessionLocked() {
     if (mSessionGroup.empty()) return nullptr;
@@ -7711,6 +7737,7 @@ void SonobusHubServer::networkRecvThread() {
 // Runs the AOO client (TCP signaling with the AOO server)
 void SonobusHubServer::clientRunThread() {
     std::cout << "[HUB] Client run thread started.\n";
+    int64_t lastForgetMs = 0;
 
     while (mRunning.load()) {
         if (mClient) {
@@ -7776,6 +7803,12 @@ void SonobusHubServer::clientRunThread() {
         if (mIdNotesPending.exchange(false, std::memory_order_acquire)) handlePlayerIdNotes();
         if (mChannelLimitPending.exchange(false, std::memory_order_acquire)
             || mLimitAnnouncePending.load(std::memory_order_acquire)) handleChannelLimit();
+        // Once an hour: addresses of players not seen for 30 days are forgotten (control path, two small files)
+        if (const int64_t nowMs = hub_now_ms(); nowMs - lastForgetMs >= 3600 * 1000) {
+            lastForgetMs = nowMs;
+            std::lock_guard<std::mutex> g(mRecentMutex);
+            if (forgetOldAddressesLocked()) sessionsSaveLocked();
+        }
         // Previous players file: written here, never on the receive path
         if (mHistoryDirty.exchange(false, std::memory_order_relaxed)) { std::lock_guard<std::mutex> g(mRecentMutex); historySaveLocked(); }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
