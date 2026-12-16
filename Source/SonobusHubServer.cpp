@@ -1297,6 +1297,54 @@ extern "C" void aoo_sb_set_conn_event_handler(void (*fn)(const char*, const char
 static void hub_conn_event_from_server(const char* kind, const char* addr, const char* user, const char* group, const char* detail) {
     SonobusHubServer::connLog(kind, addr ? addr : "", user ? user : "", group ? group : "", detail ? detail : "",
                               std::strcmp(kind, "bad-message") == 0 || std::strcmp(kind, "tcp-connect") == 0);
+    if (SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire))
+        hub->noteServerConnEvent(kind ? kind : "", addr ? addr : "", user ? user : "");
+}
+
+// "1.2.3.4:5678" or "::ffff:1.2.3.4:5678" -> "1.2.3.4"
+static std::string hub_ip_of_endpoint(const std::string& endpoint) {
+    const size_t colon = endpoint.rfind(':');
+    std::string ip = colon == std::string::npos ? endpoint : endpoint.substr(0, colon);
+    if (ip.size() > 1 && ip.front() == '[' && ip.back() == ']') ip = ip.substr(1, ip.size() - 2);
+    return hub_plain_ip(ip);
+}
+
+// Who is joined to the stage, and from which address, as the built-in server saw the connection (TCP, after the
+// login and the stage password). Control path: one map under a leaf lock.
+void SonobusHubServer::noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user) {
+    if (user.empty()) return;
+    std::lock_guard<std::mutex> l(mJoinedMutex);
+    if (kind == "join") { if (mJoinedIp.size() > 4096) mJoinedIp.clear(); mJoinedIp[user] = hub_ip_of_endpoint(addr); }
+    else if (kind == "leave" || kind == "disconnect" || kind == "kicked") mJoinedIp.erase(user);
+}
+
+// A packet that names a player may only stand for that player when the player is joined to the stage and the packet
+// comes from the address the player joined from. The port may differ: routers change it. Empty = allowed.
+std::string SonobusHubServer::namedPacketRefusal(const std::string& user, const std::string& srcIp) {
+    const std::string src = hub_plain_ip(srcIp);
+    std::string joined;
+    {
+        std::lock_guard<std::mutex> l(mJoinedMutex);
+        const auto it = mJoinedIp.find(user);
+        if (it == mJoinedIp.end()) return "names a player who is not joined to the stage";
+        joined = it->second;
+    }
+    if (joined == src) return {};
+    // A player at the hub's own site may reach the connection port through the router while its audio goes straight
+    // over the local network (or the other way round). One address is then the router's (or the site's public one)
+    // and the other is on the hub's local network. Nobody outside the site can send from either. Two different
+    // addresses on the local network are two different computers and do not match.
+    std::string gw, pub;
+    { std::lock_guard<std::mutex> hl(mHairpinMutex); gw = mHairpinGatewayIp; pub = mHairpinPublicIp; }
+    auto viaRouter = [&](const std::string& ip) { return (!gw.empty() && ip == gw) || (!pub.empty() && ip == pub); };
+    auto onLan = [&](const std::string& ip) {
+        struct sockaddr_storage ss {};
+        auto* a = reinterpret_cast<struct sockaddr_in*>(&ss);
+        a->sin_family = AF_INET;
+        return inet_pton(AF_INET, ip.c_str(), &a->sin_addr) == 1 && addrMatchesLanSubnet(ss);
+    };
+    if ((viaRouter(joined) && onLan(src)) || (onLan(joined) && viaRouter(src))) return {};
+    return "names a player who joined from another address";
 }
 static std::string hubSockaddrInToString(const struct sockaddr_in* a) {   // "192.0.2.11:5678" for the connection log
     char ip[INET_ADDRSTRLEN] = {}; if (a) inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip));
@@ -4641,6 +4689,17 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
     //   (a) name in mPeers but addr drifted: just update p->addr
     //   (b) name not in mPeers at all: emergency addPeer (covers AOO PEER_JOIN events that get lost
     //       across rapid hub bounces)
+    if (!listener && isFeedreq && !listenerNameFromMsg.empty()) {
+        // Both heal paths act for the player the packet names, so only that player may use them.
+        char srcIp[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &sa->sin_addr, srcIp, sizeof(srcIp));
+        const std::string why = namedPacketRefusal(listenerNameFromMsg, srcIp);
+        if (!why.empty()) {
+            connLog("udp-refused", std::string(srcIp) + ":" + std::to_string(ntohs(sa->sin_port)), listenerNameFromMsg, "",
+                    "feed request " + why + ": not acted on", true);
+            return;
+        }
+    }
     if (!listener && isFeedreq && !listenerNameFromMsg.empty()) {
         for (auto& p : mPeers) {
             if (p && p->userName == listenerNameFromMsg) {
