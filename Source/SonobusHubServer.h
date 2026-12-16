@@ -1001,6 +1001,10 @@ public:
     int stageListingHold(std::string& why) const;
     // Join check used by the built-in connection server: empty = allow, else the reason shown to the player.
     std::string stageJoinRefusal(const std::string& ip, const std::string& user, int othersInStage);
+    // The built-in server's connection events (join, leave, disconnect, kicked) keep the record below current.
+    void noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user);
+    // Empty = a UDP packet naming 'user' and coming from 'srcIp' may act for that player, else why not.
+    std::string namedPacketRefusal(const std::string& user, const std::string& srcIp);
     int getSampleRate() const { return mSampleRate; }
     int getBlockSize() const { return mBlockSize; }
     int getMixerChannels() const { return mChannels; }
@@ -1730,6 +1734,8 @@ private:
     std::mutex mHairpinMutex;                  // leaf lock for the three members below
     std::string mHairpinGatewayIp, mHairpinPublicIp;
     std::map<std::string, std::string> mJoinIpByUser;   // address each member's server connection came from
+    mutable std::mutex mJoinedMutex;           // leaf lock for mJoinedIp
+    std::map<std::string, std::string> mJoinedIp;   // join name -> address, for members the server has admitted
     std::string hairpinViaFor(const std::string& user, const std::string& peerIp);
     void sendLanHint(const struct sockaddr* to, socklen_t tolen, const std::string& lanHost);
     // Install ids as players report them: queued by the receive thread, handled on the client thread.

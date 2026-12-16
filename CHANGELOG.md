@@ -2,6 +2,18 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-16
+
+### SonoBus RP Hub 1.4.2 (Mac, Linux, Windows)
+
+- Fixed: a security issue in how the hub recovers a player's connection. Thanks to the person who reported it privately.
+
+## 2026-12-16
+
+### SonoBus RP Hub 1.4.1 (Mac, Linux, Windows)
+
+- Fixed: a player could post a chat that appeared to come from another player or from the stage host. The hub now passes on only chats signed with the sender's own name, and the name "Hub" cannot be used to join a stage.
+
 ## 2026-12-15
 
 ### SonoBus RP Hub 1.4.0 (Mac, Linux, Windows)
