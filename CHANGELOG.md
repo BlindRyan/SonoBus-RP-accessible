@@ -6,7 +6,7 @@ What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the 
 
 ### SonoBus RP Hub 1.4.2 (Mac, Linux, Windows)
 
-- Fixed: a security issue in how the hub recovers a player's connection. Thanks to the person who reported it privately.
+- Fixed: a security issue in how the hub recovers a player's connection. Thanks to mcfnord for reporting it privately.
 
 ## 2026-12-16
 
