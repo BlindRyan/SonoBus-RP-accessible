@@ -1005,6 +1005,8 @@ public:
     void noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user);
     // Empty = a UDP packet naming 'user' and coming from 'srcIp' may act for that player, else why not.
     std::string namedPacketRefusal(const std::string& user, const std::string& srcIp);
+    // Two plain addresses that are one player: equal, or this site's router (or public address) and its local network.
+    bool samePlayerAddress(const std::string& a, const std::string& b);
     int getSampleRate() const { return mSampleRate; }
     int getBlockSize() const { return mBlockSize; }
     int getMixerChannels() const { return mChannels; }

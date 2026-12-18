@@ -131,7 +131,8 @@ public:
         none,
         wrong_password,
         permission_denied,
-        access_denied
+        access_denied,
+        name_in_use
     };
 
     static std::string error_to_string(error e);
@@ -167,7 +168,7 @@ public:
     int32_t handle_events(aoo_eventhandler fn, void *user) override;
 
     std::shared_ptr<user> get_user(const std::string& name,
-                                   const std::string& pwd, error& e);
+                                   const std::string& pwd, const ip_address& from, error& e);
 
     std::shared_ptr<user> find_user(const std::string& name);
 
