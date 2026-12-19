@@ -2,6 +2,12 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-18
+
+### SonoBus RP Hub 1.4.3 (Mac, Linux, Windows)
+
+- Fixed: a security issue in how the hub handles a second login under a player's name. Thanks to mcfnord for reporting it privately.
+
 ## 2026-12-16
 
 ### SonoBus RP Hub 1.4.2 (Mac, Linux, Windows)

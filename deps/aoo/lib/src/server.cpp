@@ -349,22 +349,34 @@ std::string server::error_to_string(error e){
         return "permission denied";
     case server::error::wrong_password:
         return "wrong password";
+    case server::error::name_in_use:
+        return "this name is already on the stage from another computer; try again in about 30 seconds";
     default:
         return "unknown error";
     }
 }
 
+static bool sb_same_player(std::string a, std::string b);
+
 std::shared_ptr<user> server::get_user(const std::string& name,
-                                       const std::string& pwd, error& e)
+                                       const std::string& pwd, const ip_address& from, error& e)
 {
     auto usr = find_user(name);
     if (usr){
         // Reconnect wins: a new LOGIN with an existing username means the prior session is stale (e.g. a
         // relaunch before the poll loop saw the FIN). close(notify=true) broadcasts PEER_LEAVE for the old
         // session before the new one joins; usr->endpoint is then nullptr and the password check follows.
+        // This runs before any password is checked, so only the same player may replace a live session:
+        // a login from another address is refused and the live session stays (it is dropped by the
+        // keepalive within about 30 s if it is really gone).
         if (usr->endpoint){
+            const std::string oldIp = usr->endpoint->source_addr().name();
+            if (!sb_same_player(oldIp, from.name())){
+                e = error::name_in_use;
+                return nullptr;
+            }
             std::cerr << "[SRV] LOGIN evicting stale session for user='"
-                      << name << "'\n";
+                      << name << "' (same player, " << oldIp << ")\n";
             usr->endpoint->sb_close_why = "reason: replaced by a new login with the same name";
             usr->endpoint->close(true);
             // usr->endpoint is now nullptr (cleared by user::on_close).
@@ -413,6 +425,17 @@ std::string g_sbGroupPolicyName, g_sbGroupPolicyPwd;
 // Stage limits and kicks, decided by the hub. The gate returns 1 to admit; 0 with a reason for the player.
 typedef int (*sb_join_gate_fn)(const char* ip, const char* user, int others, char* why, int whylen);
 std::atomic<sb_join_gate_fn> g_sbJoinGate{nullptr};
+// Whether two addresses are the same player, decided by the hub (its own site reached through the router and over
+// its local network counts as one). Without the hub only equal addresses match. Returns 1 for the same player.
+typedef int (*sb_same_player_fn)(const char* a, const char* b);
+std::atomic<sb_same_player_fn> g_sbSamePlayer{nullptr};
+static bool sb_same_player(std::string a, std::string b){
+    if (a.rfind("::ffff:", 0) == 0) a = a.substr(7);
+    if (b.rfind("::ffff:", 0) == 0) b = b.substr(7);
+    if (a.empty() || b.empty() || a == b) return true;
+    auto fn = g_sbSamePlayer.load(std::memory_order_acquire);
+    return fn && fn(a.c_str(), b.c_str()) != 0;
+}
 std::mutex g_sbKickMutex;
 std::vector<std::string> g_sbKickNames;   // closed by the run loop, which owns the client list
 std::atomic<server*> g_sbServer{nullptr};
@@ -1514,7 +1537,7 @@ void client_endpoint::handle_login(const osc::ReceivedMessage& msg)
     
     server::error err;
     if (!user_){
-        user_ = server_->get_user(username, password, err);
+        user_ = server_->get_user(username, password, addr_, err);
         if (user_){
             // success
             public_address = ip_address(public_ip, public_port);
@@ -1753,6 +1776,9 @@ extern "C" void aoo_sb_set_fwprobe_req_handler(aoo::net::sb_fwprobe_req_fn fn){
 }
 extern "C" void aoo_sb_set_join_gate(aoo::net::sb_join_gate_fn fn){
     aoo::net::g_sbJoinGate.store(fn, std::memory_order_release);
+}
+extern "C" void aoo_sb_set_same_player(aoo::net::sb_same_player_fn fn){
+    aoo::net::g_sbSamePlayer.store(fn, std::memory_order_release);
 }
 extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp, const char* lanHost, int lanPort){
     std::lock_guard<std::mutex> lk(aoo::net::g_sbLanHintMutex);

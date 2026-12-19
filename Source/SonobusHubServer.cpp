@@ -1271,6 +1271,7 @@ void SonobusHubServer::handlePortProbeRequest(const struct sockaddr_storage* src
 // Entry 2: request on the signaling server's UDP port (server_port is forwarded on every working hub; some routers forward only the signaling port, the hub's audio port is reached by hole punching). Called on the server thread.
 extern "C" void aoo_sb_set_fwprobe_req_handler(void (*fn)(const char*, int, const struct sockaddr*, int, int));
 extern "C" void aoo_sb_set_join_gate(int (*fn)(const char*, const char*, int, char*, int));
+extern "C" void aoo_sb_set_same_player(int (*fn)(const char*, const char*));
 extern "C" void aoo_sb_set_stage_max_players(int n);
 extern "C" void aoo_sb_set_stage_max_channels(int n);
 extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp, const char* lanHost, int lanPort);
@@ -1286,6 +1287,11 @@ static int hub_join_gate(const char* ip, const char* user, int others, char* why
     if (r.empty()) return 1;
     std::snprintf(why, (size_t)whylen, "%s", r.c_str());
     return 0;
+}
+// The built-in server asks before a login replaces a live session with the same name.
+static int hub_same_player(const char* a, const char* b) {
+    SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire);
+    return hub && hub->samePlayerAddress(a ? a : "", b ? b : "") ? 1 : 0;
 }
 static std::string hub_default_gateway();
 static std::string hub_plain_ip(std::string ip) {   // "::ffff:1.2.3.4" and "1.2.3.4" are the same player
@@ -1329,7 +1335,12 @@ std::string SonobusHubServer::namedPacketRefusal(const std::string& user, const 
         if (it == mJoinedIp.end()) return "names a player who is not joined to the stage";
         joined = it->second;
     }
-    if (joined == src) return {};
+    if (samePlayerAddress(joined, src)) return {};
+    return "names a player who joined from another address";
+}
+bool SonobusHubServer::samePlayerAddress(const std::string& aIn, const std::string& bIn) {
+    const std::string joined = hub_plain_ip(aIn), src = hub_plain_ip(bIn);
+    if (joined == src) return true;
     // A player at the hub's own site may reach the connection port through the router while its audio goes straight
     // over the local network (or the other way round). One address is then the router's (or the site's public one)
     // and the other is on the hub's local network. Nobody outside the site can send from either. Two different
@@ -1343,8 +1354,7 @@ std::string SonobusHubServer::namedPacketRefusal(const std::string& user, const 
         a->sin_family = AF_INET;
         return inet_pton(AF_INET, ip.c_str(), &a->sin_addr) == 1 && addrMatchesLanSubnet(ss);
     };
-    if ((viaRouter(joined) && onLan(src)) || (onLan(joined) && viaRouter(src))) return {};
-    return "names a player who joined from another address";
+    return (viaRouter(joined) && onLan(src)) || (onLan(joined) && viaRouter(src));
 }
 static std::string hubSockaddrInToString(const struct sockaddr_in* a) {   // "192.0.2.11:5678" for the connection log
     char ip[INET_ADDRSTRLEN] = {}; if (a) inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip));
@@ -2196,7 +2206,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         // The join check is in place before the first join: players who reconnect at once after a restart
         // must meet the removals and the stage limit too
         g_hubForJoinGate.store(this, std::memory_order_release);
-        aoo_sb_set_join_gate(&hub_join_gate);
+        aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
         aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
         aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
         mServerThread = std::make_unique<std::thread>([this]() {
@@ -2425,7 +2435,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     mLanLive.store(true);
     mLanWatchThread = std::make_unique<std::thread>([this]() { lanWatchThreadMain(); });
     g_hubForJoinGate.store(this, std::memory_order_release);
-    aoo_sb_set_join_gate(&hub_join_gate);
+    aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
     aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
     aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
     aoo_sb_set_conn_event_handler(&hub_conn_event_from_server);   // Connection log
@@ -2465,7 +2475,7 @@ void SonobusHubServer::stop() {
     if (mLanWatchThread && mLanWatchThread->joinable()) mLanWatchThread->join();
     aoo_sb_set_fwprobe_req_handler(nullptr);
     aoo_sb_set_conn_event_handler(nullptr);
-    aoo_sb_set_join_gate(nullptr);
+    { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); }
     { SonobusHubServer* self = this; g_hubForJoinGate.compare_exchange_strong(self, nullptr); }
     if (mSendThread && mSendThread->joinable()) mSendThread->join();
     // Wake + join the pacer (its wait predicate checks mRunning).
@@ -2509,7 +2519,7 @@ void SonobusHubServer::stop() {
     // From here down runs for a never-started server too.
     // Nothing below the `mRunning = true` line of start() exists in that
     // case (no reader threads, no peers), so this is plain resource release.
-    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) aoo_sb_set_join_gate(nullptr); }   // a failed start set it
+    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); } }   // a failed start set it
     mClient.reset();   // no run thread ever started for it if !wasRunning
 
     if (mAooServer) mAooServer->quit();   // unblocks mAooServer->run() in mServerThread
