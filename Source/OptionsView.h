@@ -83,6 +83,8 @@ public:
     std::function<void()> updateKeybindings; // = []() { return 0; };
     std::function<bool(const String &)> setupLocalisation; // = []() { return 0; };
     std::function<void()> saveSettingsIfNeeded; // = []() { return 0; };
+    // Closes the Settings pop-up: the Close button, and Escape in a text box (which otherwise keeps Escape)
+    std::function<void()> onCloseRequested;
 
 
 protected:
@@ -121,6 +123,21 @@ protected:
     uint32 settingsClosedTimestamp = 0;
 
     std::unique_ptr<FileChooser> mFileChooser;
+
+    // A Tab stop to close Settings, the last one in the pop-up, so keyboard and screen reader users can leave it
+    // without Escape or a click outside
+    std::unique_ptr<TextButton> mCloseButton;
+
+    struct EscapeCloses : public KeyListener
+    {
+        std::function<void()> close;
+        bool keyPressed (const KeyPress& key, Component*) override
+        {
+            if (key.isKeyCode (KeyPress::escapeKey) && close) { close(); return true; }
+            return false;
+        }
+    };
+    EscapeCloses escapeCloses;
 
     std::unique_ptr<Slider> mBufferTimeSlider;
 
@@ -176,6 +193,7 @@ protected:
 
 
     FlexBox mainBox;
+    FlexBox closeBox;
 
     FlexBox optionsBox;
     FlexBox optionsNetbufBox;

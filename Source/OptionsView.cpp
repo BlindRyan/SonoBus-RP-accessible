@@ -411,6 +411,21 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
     addAndMakeVisible(mSettingsTab.get());
 
+    mCloseButton = std::make_unique<TextButton>("closesettings");
+    mCloseButton->setButtonText(TRANS("Close"));
+    mCloseButton->setTitle(TRANS("Close settings"));
+    mCloseButton->setLookAndFeel(&smallLNF);
+    mCloseButton->setWantsKeyboardFocus(true);
+    mCloseButton->addKeyListener(&SonoAccessibility::spacePressesButton());
+    // Called later, from the message loop: closing deletes the pop-up this button is in
+    mCloseButton->onClick = [this]() {
+        MessageManager::callAsync([safe = Component::SafePointer<OptionsView>(this)]() {
+            if (safe != nullptr && safe->onCloseRequested) safe->onCloseRequested();
+        });
+    };
+    addAndMakeVisible(mCloseButton.get());
+    escapeCloses.close = [this]() { mCloseButton->triggerClick(); };
+
 #if ! SONOBUSPLUS_BUILD   // Dead in hub mode — every hub stream follows the main-screen buffer button
     mOptionsComponent->addAndMakeVisible(mOptionsAutosizeStaticLabel.get());
     mOptionsComponent->addAndMakeVisible(mBufferTimeSlider.get());
@@ -663,6 +678,7 @@ void OptionsView::configLevelSlider(Slider * slider)
 void OptionsView::configEditor(TextEditor *editor, bool passwd)
 {
     editor->addListener(this);
+    editor->addKeyListener(&escapeCloses);   // a text box keeps Escape, so Settings would not close from it
     if (passwd)  {
         editor->setIndents(8, 6);
     } else {
@@ -1068,8 +1084,13 @@ void OptionsView::updateLayout()
     mainBox.items.clear();
     mainBox.flexDirection = FlexBox::Direction::column;
     mainBox.items.add(FlexItem(100, minitemheight, *mSettingsTab).withMargin(0).withFlex(1));
+    closeBox.items.clear();
+    closeBox.flexDirection = FlexBox::Direction::row;
+    closeBox.items.add(FlexItem(4, 4).withFlex(1));
+    closeBox.items.add(FlexItem(90, 28, *mCloseButton).withMargin(0).withFlex(0));
+    mainBox.items.add(FlexItem(100, 34, closeBox).withMargin(FlexItem::Margin(4, 6, 2, 6)).withFlex(0));
 
-    prefHeight = jmax(minOptionsHeight, minRecOptionsHeight) + mSettingsTab->getTabBarDepth();
+    prefHeight = jmax(minOptionsHeight, minRecOptionsHeight) + mSettingsTab->getTabBarDepth() + 40;
 }
 
 void OptionsView::resized()  {
