@@ -3719,6 +3719,7 @@ void SonobusAudioProcessorEditor::runUiCommand()
     else if (verb == "scale") applyUiScale(jlimit(0.5f, 3.0f, arg.getFloatValue()));
     else if (verb == "video") showVDONinjaView(arg != "0");
     else if (verb == "soundboard") showSoundboardPanel(arg != "0");
+    else if (verb == "sounds") { if (mSoundboardView) mSoundboardView->addSamplesForTest(jmax(1, arg.getIntValue())); }
     else if (verb == "tabwalk") {
         Component* root = this;
         if (modal != nullptr) root = modal;

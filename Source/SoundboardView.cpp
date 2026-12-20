@@ -1177,3 +1177,13 @@ void HoldSampleButtonMouseListener::mouseUp(const MouseEvent& event)
     }
 }
 
+
+void SoundboardView::addSamplesForTest(int count)
+{
+    if (processor->getNumberOfSoundboards() == 0)
+        processor->addSoundboard("Test board", true);
+    for (int i = 1; i <= count; ++i)
+        processor->addSoundSample("Sound " + String(i), {});
+    updateSoundboardSelector();
+    rebuildButtons();
+}
