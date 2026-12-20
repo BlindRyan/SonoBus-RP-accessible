@@ -3691,7 +3691,7 @@ static String sbTabWalk(Component& root)
     return out;
 }
 
-// Test aid: stages | close | soundboard [0] | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | scale <f> | tabwalk <name> | stat
+// Test aid: stages | close | soundboard [0] | sounds <n> | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | scale <f> | tabwalk <name> | stat
 void SonobusAudioProcessorEditor::runUiCommand()
 {
     const File f = mUiCmdDir.getChildFile("cmd.txt");
