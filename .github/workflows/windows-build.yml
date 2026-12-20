@@ -62,6 +62,25 @@ jobs:
       - name: Build the hub
         run: cmake --build build --config Release --target SonoBusHub --parallel
 
+      # The VST3 plugin, for REAPER and other recording programs. Random Planet's own plugin download lags behind
+      # the app, so this keeps the plugin at the same version and screen reader changes as the player.
+      - name: Build the VST3 plugin
+        run: cmake --build build --config Release --target SonoBus_VST3 --parallel
+
+      - name: Package the VST3 plugin
+        shell: pwsh
+        run: |
+          $out = "SonoBus-RP-Accessible-VST3-Windows"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item -Recurse "build/SonoBus_artefacts/Release/VST3/SonoBus RP.vst3" $out
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+          Get-ChildItem -Recurse $out | Select-Object -First 12 FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonoBus-RP-Accessible-VST3-Windows
+          path: SonoBus-RP-Accessible-VST3-Windows.zip
+
       # The updater finds its own build stamp inside the program; refuse to publish a build without it.
       - name: Check the build stamp is in the program
         shell: pwsh
@@ -219,12 +238,12 @@ jobs:
           $stamp = "${{ needs.stamp.outputs.stamp }}"
           $ver = "${{ needs.stamp.outputs.version }}"
           Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
-          $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
+          $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Accessible-VST3-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
           $notes = @"
           SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
 
           This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ needs.stamp.outputs.commit }}).
-          To install: unzip it and run the program inside. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. SonoBus-RP-Hub-Accessible-Mac.zip is the accessible SonoBus RP Hub for Mac (VoiceOver): unzip it and move SonoBus RP Hub to Applications. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
+          To install: unzip it and run the program inside. SonoBus-RP-Accessible-VST3-Windows.zip is the VST3 plugin for REAPER and other recording programs: close them, unzip it and copy the SonoBus RP.vst3 folder to C:\Program Files\Common Files\VST3, replacing the old one. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. SonoBus-RP-Hub-Accessible-Mac.zip is the accessible SonoBus RP Hub for Mac (VoiceOver): unzip it and move SonoBus RP Hub to Applications. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
           gh release create $stamp @files --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"

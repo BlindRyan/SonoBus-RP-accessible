@@ -1554,6 +1554,9 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     commandManager.commandStatusChanged();
     
     setWantsKeyboardFocus(true);
+    // It takes the keyboard for its shortcuts, but as a Tab stop a screen reader only hears the window, and in a
+    // plugin host that can be the host's own window, so Tab steps over it
+    getProperties().set(SonoAccessibility::noTabStopProperty, true);
     
     startTimer(PeriodicUpdateTimerId, 1000);
 
