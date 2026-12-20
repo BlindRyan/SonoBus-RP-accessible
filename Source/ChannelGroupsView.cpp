@@ -4732,6 +4732,7 @@ void ChannelGroupsView::showEffects(int index, bool flag, Component * fromView)
     if (flag && effectsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
         
@@ -4803,6 +4804,7 @@ void ChannelGroupsView::showMonitorEffects(int index, bool flag, Component * fro
     if (flag && monEffectsCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
 
@@ -4884,6 +4886,7 @@ void ChannelGroupsView::showInputReverbView(bool flag, Component * fromView)
         }
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
 

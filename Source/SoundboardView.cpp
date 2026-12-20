@@ -877,6 +877,7 @@ void SoundboardView::clickedEditSoundSample(Component& button, SoundSample& samp
 
     
     auto wrap = std::make_unique<Viewport>();
+    wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
     auto content = std::make_unique<SampleEditView>(submitcallback, gaincallback, &sample, mLastSampleBrowseDirectory.get());
 
     content->applyPlaybackOptionsToOthersCallback = applyToOthersCallback;

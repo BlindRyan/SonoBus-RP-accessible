@@ -472,17 +472,15 @@ void ComboBox::lookAndFeelChanged()
 //==============================================================================
 bool ComboBox::keyPressed (const KeyPress& key)
 {
-    if (key == KeyPress::upKey || key == KeyPress::leftKey)
+    // The arrows open the list instead of changing the choice at once: nothing changes until it is confirmed
+    if (key == KeyPress::upKey || key == KeyPress::downKey)
     {
-        nudgeSelectedItem (-1);
+        showPopupIfNotActive();
         return true;
     }
 
-    if (key == KeyPress::downKey || key == KeyPress::rightKey)
-    {
-        nudgeSelectedItem (1);
+    if (key == KeyPress::leftKey || key == KeyPress::rightKey)
         return true;
-    }
 
     if (key == KeyPress::returnKey)
     {

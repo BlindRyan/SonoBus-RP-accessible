@@ -3617,6 +3617,7 @@ void PeersContainerView::showRecvOptions(int dindex, bool flag, Component * from
     if (flag && recvOptionsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
         
@@ -3696,6 +3697,7 @@ void PeersContainerView::showUnifiedBufferOptions(bool flag, Component * fromVie
     if (flag && unifiedBufCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this->findParentComponentOfClass<AudioProcessorEditor>();
         if (!dw) {
@@ -3772,6 +3774,7 @@ void PeersContainerView::showSendOptions(int dindex, bool flag, Component * from
     if (flag && sendOptionsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();

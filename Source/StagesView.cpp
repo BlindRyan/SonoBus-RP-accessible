@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <random>
 
 namespace {
 
@@ -27,8 +28,13 @@ const int kIndent = 22;
 const int kRowHeight = 28;
 const int kPanelIndent = 30;   // where the opened part of a stage starts
 
-// A list nobody touches slows down and stops pinging.
-const int kRefreshMs = 30000, kRetryMs = 15000, kIdleRefreshMs = 120000, kIdleAfterMs = 120000;
+// A list nobody touches slows down, then stops pinging until it is touched or refreshed.
+const int kRefreshMs = 30000, kRetryMs = 15000, kSlowRefreshMs = 120000;
+const int kSlowAfterMs = 5 * 60 * 1000, kPauseAfterMs = 30 * 60 * 1000;
+const int kReleasedEveryMs = 60 * 60 * 1000;   // how often the released hub versions are asked for again
+
+// The released hub versions, from the update server's public list (no stage's own report counts)
+const char* const kReleasedUrl = "https://randomplanet.com/wp-content/uploads/sites/8/sbplus/appcast.json";
 
 float fontScale() { return SonoLookAndFeel::getFontScale(); }
 juce::String dot() { return juce::String::fromUTF8(" \xc2\xb7 "); }
@@ -144,20 +150,21 @@ public:
         bool lastOk = false;
         while (! threadShouldExit()) {
             if (active.load()) {
-                const int every = idle.load() ? kIdleRefreshMs : lastOk ? kRefreshMs : kRetryMs;
+                const int every = slow.load() ? kSlowRefreshMs : lastOk ? kRefreshMs : kRetryMs;
                 if (refreshNow.exchange(false) || juce::Time::currentTimeMillis() >= lastAt + every) {
+                    if (releasedAt == 0 || juce::Time::currentTimeMillis() >= releasedAt + kReleasedEveryMs) fetchReleased();
                     lastOk = fetch();
                     ++attempts;
                     lastAt = juce::Time::currentTimeMillis();
                     view.triggerAsyncUpdate();
-                    if (lastOk && ! idle.load() && ! threadShouldExit()) ping();
+                    if (lastOk && ! paused.load() && ! threadShouldExit()) ping();
                 }
             }
             wait(active.load() ? 500 : -1);   // asleep until the list is shown
         }
     }
 
-    std::atomic<bool> active { false }, refreshNow { false }, idle { false }, wantTest { false };
+    std::atomic<bool> active { false }, refreshNow { false }, slow { false }, paused { false }, wantTest { false };
     std::atomic<int> attempts { 0 }, pingsSent { 0 };
 
     void setMemory(const juce::File& file) {
@@ -173,6 +180,7 @@ public:
     std::map<juce::String, float> pings;
     juce::int64 fetchedAt = 0;
     bool reached = false, everReached = false, testData = false;
+    std::map<juce::String, juce::String> released;   // released hub version per system
 
 private:
     juce::String httpGet(const juce::String& url, int& status) {
@@ -203,6 +211,23 @@ private:
        #endif
     }
 
+    // Released hub version per system ("Mac", "Linux", "Windows"). Kept when the server cannot be reached.
+    void fetchReleased() {
+        releasedAt = juce::Time::currentTimeMillis();
+        int status = 0;
+        const juce::String body = httpGet(kReleasedUrl, status);
+        const juce::var v = status == 200 ? juce::JSON::parse(body) : juce::var();
+        if (! v.isObject()) return;
+        std::map<juce::String, juce::String> got;
+        const std::pair<const char*, const char*> channels[] = { { "Mac", "sbplus-hub" }, { "Linux", "sbplus-hub-linux" }, { "Windows", "sbplus-hub-win" } };
+        for (const auto& c : channels) {
+            const juce::String ver = v[c.second]["marketing"].toString().trim().substring(0, 20);
+            if (ver.containsOnly("0123456789.") && ver.containsChar('.')) got[c.first] = ver;
+        }
+        const juce::ScopedLock l(lock);
+        released = std::move(got);
+    }
+
     bool fetch() {
         int status = 0;
         juce::String from;
@@ -223,7 +248,6 @@ private:
             return false;
         }
         std::vector<Stage> list;
-        juce::String newest;
         const juce::int64 generated = (juce::int64) v["generated"];
         for (const auto& e : *arr) {
             if (list.size() >= 2000) break;
@@ -273,10 +297,15 @@ private:
                 const juce::var sp = e["sim_ping_ms"];
                 s.pingMs = (sp.isInt() || sp.isInt64() || sp.isDouble()) ? (float) (double) sp : -1.0f;
             }
-            if (compareVersions(s.version, newest) > 0) newest = s.version;
             list.push_back(std::move(s));
         }
-        for (auto& s : list) s.older = compareVersions(s.version, newest) < 0;
+        {   // "older" = older than the released hub for that system; a test build newer than the release changes nothing
+            const juce::ScopedLock l(lock);
+            for (auto& s : list) {
+                const auto it = released.find(s.os);
+                s.older = it != released.end() && s.version.isNotEmpty() && compareVersions(s.version, it->second) < 0;
+            }
+        }
 
         juce::StringArray g;
         if (const auto* ga = v["genres"].getArray())
@@ -304,6 +333,8 @@ private:
     }
 
     // "/sb/stage/ping" h:token -> "/sb/stage/pong" h:token i:players i:maxPlayers, on the stage's connection port.
+    // Nothing links one ping to another: a fresh random token each, a new socket (source port) for each stage,
+    // and the stages in a random order with a short random gap.
     void ping() {
         struct Target { juce::String id, host; int port; };
         std::vector<Target> targets;
@@ -312,52 +343,58 @@ private:
             for (const auto& s : stages) if (! s.test) targets.push_back({ s.id, s.host, s.port });
         }
         if (targets.empty()) return;
-        juce::DatagramSocket sock(false);
-        if (! sock.bindToPort(0)) return;
-        juce::int64 token = juce::Time::currentTimeMillis() << 8;
+        std::random_device rnd;   // the system's secure random source
+        std::shuffle(targets.begin(), targets.end(), rnd);
+        bool first = true;
         for (const auto& t : targets) {
+            if (! first) juce::Thread::sleep(10 + (int) (rnd() % 31));
+            first = false;
             float best = -1.0f;
             int silent = 0;
-            for (int n = 0; n < 3 && silent < 2 && ! threadShouldExit(); ++n) {
-                char pkt[28] = { 0 };
-                std::memcpy(pkt, "/sb/stage/ping", 14);
-                pkt[16] = ','; pkt[17] = 'h';
-                ++token;
-                for (int b = 0; b < 8; ++b) pkt[20 + b] = (char) ((token >> (8 * (7 - b))) & 0xff);
-                if (sock.write(t.host, t.port, pkt, (int) sizeof(pkt)) != (int) sizeof(pkt)) { silent = 2; break; }
-                ++pingsSent;
-                const double t0 = juce::Time::getMillisecondCounterHiRes();   // after the send, so a name lookup is not counted
-                float rtt = -1.0f;
-                while (! threadShouldExit()) {
-                    const double left = 450.0 - (juce::Time::getMillisecondCounterHiRes() - t0);
-                    if (left <= 0.0) break;
-                    const int ready = sock.waitUntilReady(true, (int) juce::jmin(left, 100.0) + 1);
-                    if (ready < 0) break;
-                    if (ready == 0) continue;
-                    char in[96];
-                    juce::String fromHost; int fromPort = 0;
-                    const int got = sock.read(in, (int) sizeof(in), false, fromHost, fromPort);
-                    const double t1 = juce::Time::getMillisecondCounterHiRes();
-                    if (got < 32 || std::memcmp(in, "/sb/stage/pong", 14) != 0) continue;
-                    juce::int64 tk = 0;
-                    for (int b = 0; b < 8; ++b) tk = (tk << 8) | (juce::int64) (juce::uint8) in[24 + b];
-                    if (tk == token) { rtt = (float) (t1 - t0); break; }
+            juce::DatagramSocket sock(false);
+            if (sock.bindToPort(0)) {
+                for (int n = 0; n < 3 && silent < 2 && ! threadShouldExit(); ++n) {
+                    char pkt[28] = { 0 };
+                    std::memcpy(pkt, "/sb/stage/ping", 14);
+                    pkt[16] = ','; pkt[17] = 'h';
+                    const juce::uint64 token = ((juce::uint64) rnd() << 32) | (juce::uint64) rnd();
+                    for (int b = 0; b < 8; ++b) pkt[20 + b] = (char) ((token >> (8 * (7 - b))) & 0xff);
+                    if (sock.write(t.host, t.port, pkt, (int) sizeof(pkt)) != (int) sizeof(pkt)) { silent = 2; break; }
+                    ++pingsSent;
+                    const double t0 = juce::Time::getMillisecondCounterHiRes();   // after the send, so a name lookup is not counted
+                    float rtt = -1.0f;
+                    while (! threadShouldExit()) {
+                        const double left = 450.0 - (juce::Time::getMillisecondCounterHiRes() - t0);
+                        if (left <= 0.0) break;
+                        const int ready = sock.waitUntilReady(true, (int) juce::jmin(left, 100.0) + 1);
+                        if (ready < 0) break;
+                        if (ready == 0) continue;
+                        char in[96];
+                        juce::String fromHost; int fromPort = 0;
+                        const int got = sock.read(in, (int) sizeof(in), false, fromHost, fromPort);
+                        const double t1 = juce::Time::getMillisecondCounterHiRes();
+                        if (got < 32 || std::memcmp(in, "/sb/stage/pong", 14) != 0) continue;
+                        juce::uint64 tk = 0;
+                        for (int b = 0; b < 8; ++b) tk = (tk << 8) | (juce::uint64) (juce::uint8) in[24 + b];
+                        if (tk == token) { rtt = (float) (t1 - t0); break; }
+                    }
+                    if (rtt < 0.0f) { ++silent; continue; }
+                    best = best < 0.0f ? rtt : juce::jmin(best, rtt);
+                    wait(40);
                 }
-                if (rtt < 0.0f) { ++silent; continue; }
-                best = best < 0.0f ? rtt : juce::jmin(best, rtt);
-                wait(40);
             }
             {
                 const juce::ScopedLock l(lock);
                 pings[t.id] = best;
             }
             view.triggerAsyncUpdate();
-            if (threadShouldExit() || idle.load() || ! active.load()) break;
+            if (threadShouldExit() || paused.load() || ! active.load()) break;
         }
     }
 
     StagesView& view;
     juce::String base;      // guarded by lock
+    juce::int64 releasedAt = 0;   // worker thread only
     juce::File memory;      // guarded by lock
     juce::CriticalSection streamLock;
     juce::WebInputStream* stream = nullptr;
@@ -857,6 +894,7 @@ StagesView::StagesView()
     if (auto* vp = mTree.getViewport()) vp->setWantsKeyboardFocus(false);   // Tab stops on the list, not on its scroll area too
     mTree.setDescription(TRANS("Up and Down Arrow move through the stages. Right Arrow shows who is playing, Left Arrow hides it. Enter joins the stage."));
     mTreeKeys.onKey = [this](const juce::KeyPress& k) {
+        touched();
         if (k.isKeyCode(juce::KeyPress::returnKey) && ! k.getModifiers().isAnyModifierKeyDown() && mSelectedId.isNotEmpty()) {
             connectSelected();
             return true;
@@ -915,8 +953,9 @@ void StagesView::setActive(bool active)
         mOpenChoice.clear();
         rebuild();
         mTouchedAt = juce::Time::getMillisecondCounter();
-        mIdle = false;
-        mWorker->idle = false;
+        mPace = 0;
+        mWorker->slow = false;
+        mWorker->paused = false;
         mWorker->refreshNow = true;
         mWorker->notify();
         startTimer(1000);
@@ -928,12 +967,18 @@ void StagesView::setActive(bool active)
 void StagesView::touched()
 {
     mTouchedAt = juce::Time::getMillisecondCounter();
-    if (! mIdle) return;
-    mIdle = false;
-    mWorker->idle = false;
+    if (mPace == 0) return;
+    setPace(0);   // back from slowed or paused: one sweep at once
     mWorker->refreshNow = true;
     mWorker->notify();
     updateStatus();
+}
+
+void StagesView::setPace(int pace)
+{
+    mPace = pace;
+    mWorker->slow = pace >= 1;
+    mWorker->paused = pace >= 2;
 }
 
 bool StagesView::isHere(const Stage& s) const
@@ -954,7 +999,7 @@ bool StagesView::joinByName(const juce::String& name)
 juce::String StagesView::counters() const
 {
     return "list requests " + juce::String(mWorker->attempts.load()) + ", pings sent " + juce::String(mWorker->pingsSent.load())
-         + (mWorker->active.load() ? (mIdle ? ", idle" : ", in use") : ", asleep");
+         + (mWorker->active.load() ? (mPace == 2 ? ", ping paused" : mPace == 1 ? ", slowed" : ", in use") : ", asleep");
 }
 
 juce::Rectangle<int> StagesView::columnRect(int columnId) const
@@ -1055,14 +1100,13 @@ void StagesView::resized()
 
 void StagesView::tableColumnsChanged(juce::TableHeaderComponent*) { mTree.repaint(); }
 void StagesView::tableColumnsResized(juce::TableHeaderComponent*) { if (mRoot != nullptr) mRoot->treeHasChanged(); mTree.repaint(); }
-void StagesView::tableSortOrderChanged(juce::TableHeaderComponent*) { rebuild(); }
+void StagesView::tableSortOrderChanged(juce::TableHeaderComponent*) { touched(); rebuild(); }
 
 void StagesView::timerCallback()
 {
-    if (! mIdle && juce::Time::getMillisecondCounter() - mTouchedAt > (juce::uint32) kIdleAfterMs) {
-        mIdle = true;
-        mWorker->idle = true;
-    }
+    const juce::uint32 untouched = juce::Time::getMillisecondCounter() - mTouchedAt;
+    const int pace = untouched > (juce::uint32) kPauseAfterMs ? 2 : untouched > (juce::uint32) kSlowAfterMs ? 1 : 0;
+    if (pace > mPace) setPace(pace);
     updateStatus();
     if (mBar.getNotice().isNotEmpty() && juce::Time::getMillisecondCounter() - mNoticeAt > 60000u) showNotice({});
     const juce::String here = currentStage ? currentStage() : juce::String();
@@ -1352,7 +1396,7 @@ void StagesView::updateStatus()
         if (mReached) {
             const juce::int64 age = juce::jmax((juce::int64) 0, (juce::Time::currentTimeMillis() - mFetchedAt) / 1000);
             t += dot() + TRANS("updated") + " " + juce::String(age) + " s " + TRANS("ago");
-            if (mIdle) t += dot() + TRANS("resting");
+            if (mPace == 2) { t += dot() + TRANS("Ping paused, click Refresh"); spoken += ", " + TRANS("Ping paused, click Refresh"); }
         } else {
             t += dot() + TRANS("the directory cannot be reached");
             spoken = t;
