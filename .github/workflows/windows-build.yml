@@ -83,7 +83,7 @@ jobs:
 
       # Test branches only: open Settings in the built player and list every stop Tab reaches, with what a screen
       # reader is told, so keyboard changes can be checked without a Windows PC. Never holds a build back.
-      - name: Tab walk through Settings
+      - name: Tab walk through the main window, Soundboard and Settings
         if: github.ref_name != 'accessibility'
         continue-on-error: true
         timeout-minutes: 4
@@ -94,13 +94,13 @@ jobs:
           $env:SB_UI_CMD = $dir
           $p = Start-Process -PassThru "build/SonoBus_artefacts/Release/Standalone/SonoBus RP.exe"
           Start-Sleep 20
-          foreach ($c in @("stat", "answer 0", "settings", "tabwalk settings", "stat")) {
+          foreach ($c in @("stat", "answer 0", "close", "tabwalk main", "soundboard", "tabwalk soundboard", "settings", "tabwalk settings", "stat")) {
             Set-Content -Path (Join-Path $dir "cmd.txt") -Value $c -NoNewline
             for ($i = 0; $i -lt 20 -and (Test-Path (Join-Path $dir "cmd.txt")); $i++) { Start-Sleep -Milliseconds 500 }
             Start-Sleep 2
           }
           Write-Host "===== log"; Get-Content (Join-Path $dir "log.txt") -ErrorAction SilentlyContinue
-          Write-Host "===== Tab stops in Settings"; Get-Content (Join-Path $dir "settings.txt") -ErrorAction SilentlyContinue
+          foreach ($n in @("main", "soundboard", "settings")) { Write-Host "===== Tab stops: $n"; Get-Content (Join-Path $dir "$n.txt") -ErrorAction SilentlyContinue }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
       - uses: actions/upload-artifact@v4
