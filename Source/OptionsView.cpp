@@ -418,8 +418,9 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     mCloseButton->setWantsKeyboardFocus(true);
     mCloseButton->addKeyListener(&SonoAccessibility::spacePressesButton());
     // Called later, from the message loop: closing deletes the pop-up this button is in
-    mCloseButton->onClick = [this]() {
-        MessageManager::callAsync([safe = Component::SafePointer<OptionsView>(this)]() {
+    Component::SafePointer<OptionsView> safeThis (this);
+    mCloseButton->onClick = [safeThis]() {
+        MessageManager::callAsync([safe = safeThis]() {
             if (safe != nullptr && safe->onCloseRequested) safe->onCloseRequested();
         });
     };
