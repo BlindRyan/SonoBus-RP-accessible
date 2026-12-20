@@ -38,6 +38,7 @@ namespace SonoAccessibility
         Component* getNextComponent (Component* current) override;
         Component* getPreviousComponent (Component* current) override;
         Component* getDefaultComponent (Component* parentComponent) override;
+        std::vector<Component*> getAllComponents (Component* parentComponent) override;   // the wrap-around at the end uses it
     };
 
     /** Installs an app-wide listener that scrolls any newly focused control into view

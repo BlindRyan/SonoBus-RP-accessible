@@ -1103,6 +1103,7 @@ public:
         //} else {
             optionsButton.setBounds (8, 6, 60, getTitleBarHeight() - 8);
        // }
+        optionsButton.setVisible (getTitleBarHeight() > 8);   // no room with the system's title bar: no hidden Tab stop
     }
 
     virtual StandalonePluginHolder* getPluginHolder()    { return pluginHolder.get(); }

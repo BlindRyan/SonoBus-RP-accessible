@@ -2655,6 +2655,7 @@ void ConnectView::showAdvancedMenu()
         }
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         int defWidth = 320;
 #if JUCE_IOS || JUCE_ANDROID

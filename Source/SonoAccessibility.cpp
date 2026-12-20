@@ -104,16 +104,19 @@ KeyListener& spacePressesButton()
     return listener;
 }
 
-// Steps over components marked with noTabStopProperty
+// Steps over components marked with noTabStopProperty, over controls of zero size (laid out for another view:
+// they cannot be seen or clicked) and over scroll areas (the controls inside are the stops, scrolled into view
+// as they get focus); a screen reader would only name the window around them.
 static bool isNoTabStop (Component* c)
 {
-    return c != nullptr && c->getProperties().contains (noTabStopProperty);
+    return c != nullptr && (c->getProperties().contains (noTabStopProperty) || c->getWidth() <= 0 || c->getHeight() <= 0
+                            || dynamic_cast<Viewport*> (c) != nullptr);
 }
 
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)
 {
     auto* next = KeyboardFocusTraverser::getNextComponent (current);
-    for (int guard = 0; isNoTabStop (next) && guard < 8; ++guard)
+    for (int guard = 0; isNoTabStop (next) && guard < 64; ++guard)
         next = KeyboardFocusTraverser::getNextComponent (next);
     nameLabelEditor (next);
     scrollIntoView (next);
@@ -123,11 +126,18 @@ Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current
 Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* current)
 {
     auto* prev = KeyboardFocusTraverser::getPreviousComponent (current);
-    for (int guard = 0; isNoTabStop (prev) && guard < 8; ++guard)
+    for (int guard = 0; isNoTabStop (prev) && guard < 64; ++guard)
         prev = KeyboardFocusTraverser::getPreviousComponent (prev);
     nameLabelEditor (prev);
     scrollIntoView (prev);
     return prev;
+}
+
+std::vector<Component*> ScrollingKeyboardFocusTraverser::getAllComponents (Component* parentComponent)
+{
+    auto all = KeyboardFocusTraverser::getAllComponents (parentComponent);
+    all.erase (std::remove_if (all.begin(), all.end(), [] (Component* c) { return isNoTabStop (c); }), all.end());
+    return all;
 }
 
 Component* ScrollingKeyboardFocusTraverser::getDefaultComponent (Component* parentComponent)

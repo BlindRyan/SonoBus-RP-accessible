@@ -2,6 +2,19 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-20
+
+### SonoBus RP 1.4.5 (Mac, Linux, Windows)
+
+- Screen readers: the video link window now speaks the line about how much upload your video needs, the line about the video room, and the note on extra parameters it left out, when they change; Tab on the bitrate, extra parameters and Join Video controls also reads them. Thanks to BlindRyan.
+- Screen readers: Tab no longer stops on places a screen reader cannot name (two in every player row, the edge of the video link and other pop-up windows, a hidden window button). Up and Down on a choice box now open its list, so the arrows move through the choices and nothing changes until you press Enter.
+- Fixed: a player started with a stage (from the command line or a join link) that could not connect went on to join the stage it was on last time. It now keeps trying the stage it was asked for, or stays out.
+- Changed: after the player was force-quit or did not start properly, it no longer moves your settings aside and starts on defaults ("Crashed Last Time"). It keeps your settings and starts normally.
+- Fixed: in the Stages list, every stage could show "older" when one stage ran a test build. "Older" now means older than the released hub.
+- Changed: the Stages list pings the stages less when you are not using it: every 30 seconds for 5 minutes after you last clicked, scrolled, sorted or typed in it, then every 2 minutes, and after 30 minutes it pauses ("Ping paused, click Refresh") until you use it again.
+- Privacy: the pings of the Stages list can no longer be tied to one player. Each one carries a new random number and leaves from its own network port, and the stages are pinged in a random order.
+- For developers: the Windows player builds with the current Steinberg ASIO SDK. Thanks to BlindRyan.
+
 ## 2026-12-18
 
 ### SonoBus RP Hub 1.4.3 (Mac, Linux, Windows)

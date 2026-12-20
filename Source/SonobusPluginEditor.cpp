@@ -9,7 +9,34 @@
 #include "SonoAccessibility.h"
 #include "ScreenReaderAnnouncer.h"
 #include "SonobusPluginEditor.h"
+#include <typeinfo>
 #include "SonobusPlusVersion.h"
+
+#if (JUCE_WINDOWS || JUCE_LINUX)
+// The window's menu bar as a Tab stop: named for screen readers (JUCE leaves the bar itself out of the tree, so its stop
+// was read as the window), and Enter, Space or Down open the first menu; Left and Right open the neighbours, as before.
+class SbMenuBarComponent : public MenuBarComponent
+{
+public:
+    using MenuBarComponent::MenuBarComponent;
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if ((key.isKeyCode (KeyPress::returnKey) || key.isKeyCode (KeyPress::spaceKey) || key.isKeyCode (KeyPress::downKey))
+            && ! key.getModifiers().isAnyModifierKeyDown()) {
+            showMenu (0);
+            return true;
+        }
+        return MenuBarComponent::keyPressed (key);
+    }
+
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override
+    {
+        return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::menuBar,
+                                                       AccessibilityActions().addAction (AccessibilityActionType::press, [this] { showMenu (0); }));
+    }
+};
+#endif
 
 #include "BeatToggleGrid.h"
 
@@ -1488,7 +1515,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 #endif
 
 #if (JUCE_WINDOWS || JUCE_LINUX)
-        mMenuBar = std::make_unique<MenuBarComponent>(menuBarModel.get());
+        mMenuBar = std::make_unique<SbMenuBarComponent>(menuBarModel.get());
         mMenuBar->setTitle(TRANS("Menu bar"));
         //mMenuBar->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         mMenuBar->setWantsKeyboardFocus(true);
@@ -3240,6 +3267,7 @@ void SonobusAudioProcessorEditor::showMetConfig(bool flag)
     if (flag && metCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this; 
         
@@ -3291,6 +3319,7 @@ void SonobusAudioProcessorEditor::showEffectsConfig(bool flag)
     if (flag && effectsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         
         Component* dw = this; 
@@ -3350,6 +3379,7 @@ void SonobusAudioProcessorEditor::showPatchbay(bool flag)
     if (flag && patchbayCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
         
@@ -3388,6 +3418,7 @@ void SonobusAudioProcessorEditor::showLatencyMatchView(bool show)
     if (show && latmatchCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3439,6 +3470,7 @@ void SonobusAudioProcessorEditor::showVDONinjaView(bool show, bool fromVideoButt
     if (show && vdoninjaViewCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3505,6 +3537,7 @@ void SonobusAudioProcessorEditor::showSuggestGroupView(bool show)
     if (show && suggestNewGroupViewCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3558,7 +3591,104 @@ void SonobusAudioProcessorEditor::showSuggestGroupView(bool show)
 }
 
 
-// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | stat
+// Test aid: what Tab reaches from the focused control (or the window's first stop), one line per stop, with what a
+// screen reader is given for it. No key events: the window's own focus traverser is asked for each next stop.
+static String sbTabWalk(Component& root)
+{
+    Component* top = root.getTopLevelComponent();
+    Component* start = Component::getCurrentlyFocusedComponent();
+    if (start == nullptr || ! (root.isParentOf(start) || &root == start)) {
+        std::function<Component*(Component&)> first = [&](Component& c) -> Component* {
+            for (auto* k : c.getChildren()) {
+                if (! k->isVisible() || ! k->isEnabled()) continue;
+                if (k->getWantsKeyboardFocus() && k->isShowing() && k->getWidth() > 0 && k->getHeight() > 0) return k;
+                if (auto* f = first(*k)) return f;
+            }
+            return nullptr;
+        };
+        start = first(root);
+    }
+    if (start == nullptr) return "no focusable control\n";
+    auto describe = [](AccessibilityHandler* h) {
+        if (h == nullptr) return String("nothing");
+        String t = "role " + String((int) h->getRole()) + " '" + h->getTitle() + "'";
+        if (auto* v = h->getValueInterface()) t << " = " << v->getCurrentValueAsString();
+        return t;
+    };
+    String out;
+    int silent = 0;
+    Component* c = start;
+    for (int i = 1; i <= 400 && c != nullptr; ++i) {
+        String flags;
+        AccessibilityHandler* h = nullptr;
+        for (Component* p = c; p != nullptr && h == nullptr; p = p->getParentComponent()) h = p->getAccessibilityHandler();
+        if (c->getAccessibilityHandler() == nullptr) flags << " NO-HANDLER";
+        // What a screen reader is told has the focus (JUCE hands on to the parent while ignored or out of view)
+        AccessibilityHandler* told = h;
+        while (told != nullptr && (told->isIgnored() || ! told->isVisibleWithinParent()) && told->getParent() != nullptr)
+            told = told->getParent();
+        const bool redirected = told != c->getAccessibilityHandler();
+        String desc;
+        if (told != nullptr) desc = told->getDescription();
+        if (redirected) {
+            flags << " REPORTED-AS-PARENT";
+            // which rule hands it on: an ancestor outside its parent, outside the window, or ignored
+            for (Component* k = c; k != nullptr && k->getParentComponent() != nullptr; k = k->getParentComponent())
+                if (k->getBoundsInParent().getIntersection(k->getParentComponent()->getLocalBounds()).isEmpty()) {
+                    flags << " [outside its parent: " << typeid(*k).name() << " " << k->getBoundsInParent().toString()
+                          << " in " << typeid(*k->getParentComponent()).name() << " " << k->getParentComponent()->getLocalBounds().toString() << "]";
+                    break;
+                }
+            if (auto* peer = c->getPeer()) {
+                auto& top = peer->getComponent();
+                if (top.getLocalArea(c, c->getLocalBounds()).getIntersection(top.getLocalBounds()).isEmpty())
+                    flags << " [outside the window " << top.getLocalBounds().toString() << "]";
+            }
+            if (h != nullptr && h->isIgnored()) flags << " [ignored]";
+        }
+        if (told != nullptr && told->getTitle().isEmpty() && (told->getValueInterface() == nullptr || told->getValueInterface()->getCurrentValueAsString().isEmpty()))
+            flags << " UNNAMED";
+        const auto sb = c->getScreenBounds();
+        if (! c->isShowing()) flags << " NOT-SHOWING";
+        if (sb.isEmpty()) flags << " ZERO-SIZE";
+        else if (! top->getScreenBounds().intersects(sb)) flags << " OUTSIDE-WINDOW";
+        if (redirected || flags.contains("UNNAMED")) ++silent;
+        out << i << "\t" << typeid(*c).name() << "\t" << describe(c->getAccessibilityHandler())
+            << (redirected ? "  -> told: " + describe(told) : String())
+            << (desc.isNotEmpty() ? " | " + desc.substring(0, 60) : String()) << "\t" << sb.toString() << flags << "\n";
+        auto t = c->createKeyboardFocusTraverser();
+        Component* next = t != nullptr ? t->getNextComponent(c) : nullptr;
+        if (next == nullptr && t != nullptr) {   // at the end Tab wraps to the first control, as Component::moveKeyboardFocusToSibling does
+            if (auto* container = c->findKeyboardFocusContainer()) {
+                const auto all = t->getAllComponents(container);
+                if (! all.empty()) next = all.front();
+            }
+        }
+        if (next == nullptr || next == start) { out << "(" << (next == nullptr ? "no next stop" : "back to the first stop") << " after " << i << "; reported as another element or unnamed: " << silent << ")\n"; break; }
+        c = next;
+    }
+    // Every control inside that takes the keyboard, whatever the order: the ones a screen reader cannot name
+    int all = 0, bad = 0;
+    std::function<void(Component&)> scan = [&](Component& p) {
+        for (auto* k : p.getChildren()) {
+            if (! k->isVisible() || ! k->isEnabled()) continue;
+            if (k->getWantsKeyboardFocus() && k->isShowing() && k->getWidth() > 0 && k->getHeight() > 0
+                && ! k->getProperties().contains(SonoAccessibility::noTabStopProperty)) {
+                ++all;
+                auto* h = k->getAccessibilityHandler();
+                const bool unnamed = h == nullptr || h->isIgnored() || ! h->isVisibleWithinParent()
+                                     || (h->getTitle().isEmpty() && (h->getValueInterface() == nullptr || h->getValueInterface()->getCurrentValueAsString().isEmpty()));
+                if (unnamed) { ++bad; out << "  unnamed or not reported: " << typeid(*k).name() << " " << k->getScreenBounds().toString() << "\n"; }
+            }
+            scan(*k);
+        }
+    };
+    scan(root);
+    out << "controls inside that take the keyboard: " << all << ", unnamed or not reported: " << bad << "\n";
+    return out;
+}
+
+// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | scale <f> | tabwalk <name> | stat
 void SonobusAudioProcessorEditor::runUiCommand()
 {
     const File f = mUiCmdDir.getChildFile("cmd.txt");
@@ -3582,6 +3712,15 @@ void SonobusAudioProcessorEditor::runUiCommand()
     else if (verb == "password") { auto * aw = dynamic_cast<AlertWindow*>(modal); if (aw != nullptr && aw->getTextEditor("pw") != nullptr) aw->getTextEditor("pw")->setText(arg); else out = "no password dialog"; }
     else if (verb == "answer") { if (modal != nullptr) modal->exitModalState(arg.getIntValue()); else out = "no dialog"; }
     else if (verb == "touch") list->touched();
+    else if (verb == "settings") showSettings(arg != "0");
+    else if (verb == "scale") applyUiScale(jlimit(0.5f, 3.0f, arg.getFloatValue()));
+    else if (verb == "video") showVDONinjaView(arg != "0");
+    else if (verb == "tabwalk") {
+        Component* root = this;
+        if (modal != nullptr) root = modal;
+        else if (mConnectView->isVisible()) root = mConnectView.get();
+        mUiCmdDir.getChildFile(arg + ".txt").replaceWithText(sbTabWalk(*root));
+    }
     else if (verb == "tab") { showConnectPopup(true); mConnectView->showTabForTest(arg.getIntValue()); }
     else if (verb == "size") { if (auto * top = getTopLevelComponent()) top->setSize(arg.upToFirstOccurrenceOf(" ", false, false).getIntValue(), arg.fromFirstOccurrenceOf(" ", false, false).getIntValue()); }
     else if (verb == "leave") { if (processor.isConnectedToServer()) buttonClicked(mConnectButton.get()); }
@@ -4007,6 +4146,7 @@ void SonobusAudioProcessorEditor::showMonitorDelayView(bool flag)
     if (flag && monDelayCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -4886,6 +5026,7 @@ void SonobusAudioProcessorEditor::showLatencyMatchPrompt(const String & name, fl
     // jlcc
     if (latmatchCalloutBox == nullptr) {
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -4942,6 +5083,7 @@ void SonobusAudioProcessorEditor::showSuggestedGroupPrompt(const String &name, c
 
     if (suggestedGroupCalloutBox == nullptr) {
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 

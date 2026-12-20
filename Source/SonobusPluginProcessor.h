@@ -361,6 +361,10 @@ public:
     void setLaunchConnectRequested(bool flag) { mLaunchConnectRequested.store(flag); }
     bool isLaunchConnectRequested() const { return mLaunchConnectRequested.load(); }
     void sbLaunchConnectFailed(const char* why);
+    // The stage asked for at launch (-c/-g or a stage link). Until a stage is added to the recents (joined, or picked
+    // by the user), every automatic reconnect goes to this stage, never to the last stage of an earlier session.
+    void setLaunchStage(const AooServerConnectionInfo & info);
+    bool launchConnectFailedAlready() const { return mLaunchFailSeen.load(); }
     static bool launchRaceFixOn();   // SB_LAUNCH_RACE_FIX (default 1): launch connect is never undone by the rejoin chain
     // A user-initiated connect (Connect panel / recents) retries itself a few times when the aoo client refuses
     // connect() because it is still (dis)connecting, e.g. the auto-reconnect loop is mid-flight after a refused join.
@@ -389,6 +393,9 @@ public:
     std::atomic<double> mAutoFirstFailMs { 0.0 };          // first failure of the launch rejoin, 0 = none
     std::atomic<uint32_t> mConnectStartMs { 0 };
     std::atomic<bool> mLaunchConnectRequested { false };
+    AooServerConnectionInfo mLaunchStageInfo;   // guarded by mRecentsLock
+    bool mHasLaunchStage = false;               // guarded by mRecentsLock
+    std::atomic<bool> mLaunchFailSeen { false };   // an attempt at the asked stage has failed
     std::atomic<bool> mLanHintPending { false };
     std::atomic<bool> mLanHintAfterConnect { false };   // raised only when the public connect succeeds
     bool mLaunchRetryArmed = false;   // Hosted mode = UDP-peer only with the hub (see aoo iclient::set_peer_filter)

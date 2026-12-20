@@ -2179,7 +2179,8 @@ bool SonobusAudioProcessor::sbAskHubForLanAddress(const String & host, int port,
     char pkt[28] = { 0 };
     std::memcpy (pkt, "/sb/stage/ping", 14);
     pkt[16] = ','; pkt[17] = 'h';
-    const int64 token = Time::currentTimeMillis();
+    std::random_device rnd;   // a random token: nothing in the ping tells the hub this player's clock
+    const int64 token = (int64) (((uint64) rnd() << 32) | (uint64) rnd());
     for (int b = 0; b < 8; ++b) pkt[20 + b] = (char) ((token >> (8 * (7 - b))) & 0xff);
     if (sock.write (host, port, pkt, (int) sizeof (pkt)) != (int) sizeof (pkt)) return false;
     const double t0 = Time::getMillisecondCounterHiRes();
@@ -2444,7 +2445,8 @@ bool SonobusAudioProcessor::sbAutoRejoinGaveUp()
 
 // Launch connect race — the command-line -c/-g connect marks itself (setLaunchConnectRequested)
 // and every auto-reconnect-to-most-recent launch attempt bails while the mark is set (and after it succeeded, via
-// mInitialAutoReconnectDone). If the command-line connect fails, clear the mark so reconnect-last can proceed.
+// mInitialAutoReconnectDone). If the command-line connect fails, the mark is cleared and the automatic retries
+// go to the asked stage (setLaunchStage), never to an earlier session's stage.
 String SonobusAudioProcessor::sbAutoRejoinGaveUpText() const
 {
     String stage = mPendingReconnectInfo.groupName;
@@ -2454,8 +2456,27 @@ String SonobusAudioProcessor::sbAutoRejoinGaveUpText() const
 
 void SonobusAudioProcessor::sbLaunchConnectFailed(const char* why)
 {
-    if (!mLaunchConnectRequested.exchange(false)) return;
-    if (sbDiagOn()) fprintf(stderr, "[SB-CONNECT] launch connect failed (%s) -> auto-reconnect-to-last re-enabled\n", why ? why : "?");
+    const bool marked = mLaunchConnectRequested.exchange(false);
+    bool asked = false;
+    {
+        const ScopedLock sl (mRecentsLock);
+        asked = mHasLaunchStage;
+    }
+    if (!marked && !asked) return;
+    mLaunchFailSeen = true;
+    if (sbDiagOn() && marked) fprintf(stderr, "[SB-CONNECT] launch connect failed (%s) -> automatic retries go to the asked stage\n", why ? why : "?");
+    // The asked stage is tried again on the launch schedule (a quick failure can come before any retry is armed)
+    if (asked && getAutoReconnectToLast() && !mInitialAutoReconnectDone.load() && !mLaunchRetryArmed) {
+        mLaunchRetryArmed = true;
+        sbScheduleLaunchRetry();
+    }
+}
+
+void SonobusAudioProcessor::setLaunchStage(const AooServerConnectionInfo & info)
+{
+    const ScopedLock sl (mRecentsLock);
+    mLaunchStageInfo = info;
+    mHasLaunchStage = info.serverHost.isNotEmpty() && info.userName.isNotEmpty();
 }
 
 bool SonobusAudioProcessor::isConnectedToServer() const
@@ -2575,6 +2596,7 @@ bool SonobusAudioProcessor::sbChatSyncToStage()
 void SonobusAudioProcessor::addRecentServerConnectionInfo(const AooServerConnectionInfo & cinfo)
 {
     const ScopedLock sl (mRecentsLock);
+    mHasLaunchStage = false;   // the newest recent is now the stage to come back to
 
     // look for existing match, and update only timestamp if found, otherwise add to end
     int index = mRecentConnectionInfos.indexOf(cinfo);
@@ -13676,8 +13698,8 @@ int32_t SonobusAudioProcessor::handleClientEvents(const aoo_event ** events, int
 
                 // The command-line launch connect failed -> reconnect-last may proceed.
                 // "access denied" is excluded: the editor retries that itself with an auto-incremented user name.
-                if (mLaunchConnectRequested.load() && !String::fromUTF8(e->errormsg).contains("access denied")) {
-                    sbLaunchConnectFailed(e->errormsg);
+                if (!String::fromUTF8(e->errormsg).contains("access denied")) {
+                    sbLaunchConnectFailed(e->errormsg);   // only acts for a launch that named a stage
                 }
 
                 // Self-extending retry chain on CONNECT failure that was an
@@ -13780,6 +13802,7 @@ int32_t SonobusAudioProcessor::handleClientEvents(const aoo_event ** events, int
                 }
                 mConnectEventKind = eventKind;
                 clientListeners.call(&SonobusAudioProcessor::ClientListener::aooClientConnected, this, false, msg);
+                sbLaunchConnectFailed(e->errormsg);   // a launch that named a stage tries it again
             }
 
             // The hub is
@@ -21172,7 +21195,12 @@ bool SonobusAudioProcessor::reconnectToMostRecent()
 {
     Array<AooServerConnectionInfo> recents;
     getRecentServerConnectionInfos(recents);
-    if (sbDiagOn()) fprintf(stderr, "[SB-CONNECT] reconnectToMostRecent: recents=%d first='%s:%d' user='%s' autoReconnect=%d connected=%d inflight=%d pending=%d\n",
+    bool launchStage = false;
+    {
+        const ScopedLock sl (mRecentsLock);
+        if (mHasLaunchStage) { recents.insert(0, mLaunchStageInfo); launchStage = true; }
+    }
+    if (sbDiagOn()) fprintf(stderr, "[SB-CONNECT] reconnectToMostRecent%s: recents=%d first='%s:%d' user='%s' autoReconnect=%d connected=%d inflight=%d pending=%d\n", launchStage ? " (asked stage)" : "",
             recents.size(), recents.size() ? recents.getReference(0).serverHost.toRawUTF8() : "-", recents.size() ? recents.getReference(0).serverPort : 0,
             recents.size() ? recents.getReference(0).userName.toRawUTF8() : "-", getAutoReconnectToLast() ? 1 : 0, isConnectedToServer() ? 1 : 0,
             mServerConnectInFlight.get(), mPendingReconnect ? 1 : 0);

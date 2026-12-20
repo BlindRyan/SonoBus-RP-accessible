@@ -69,9 +69,9 @@ public:
 
     std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override;
 
-    /** Up/Down (and Left/Right) arrows pick the previous/next item without opening
-        the list, like a standard combo box. Alt+Down, F4, Space or Enter open the list.
-        Turn this off for choices where every change has a big side effect. */
+    /** Off (the default): Up/Down open the list, where the arrows move and Enter confirms.
+        On: Up/Down (and Left/Right) pick the previous/next item at once without opening the list.
+        Alt+Down, F4, Space or Enter always open the list. */
     void setArrowKeysChangeSelection(bool flag) { arrowKeysChangeSelection = flag; }
     bool getArrowKeysChangeSelection() const { return arrowKeysChangeSelection; }
 
@@ -87,7 +87,7 @@ protected:
     
     int selIndex;
     bool showArrow = true;
-    bool arrowKeysChangeSelection = true;
+    bool arrowKeysChangeSelection = false;
 
     bool selectAdjacentItem(int delta);
 
