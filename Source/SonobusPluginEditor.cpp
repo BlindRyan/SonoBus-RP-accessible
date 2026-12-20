@@ -4083,6 +4083,7 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
             mOptionsView->setupLocalisation = [this](const String & lang) {  return setupLocalisation(lang);  };
             mOptionsView->saveSettingsIfNeeded = [this]() {  if (saveSettingsIfNeeded) saveSettingsIfNeeded();  };
             mOptionsView->updateKeybindings = [this]() {  updateUseKeybindings();  };
+            mOptionsView->onCloseRequested = [this]() {  showSettings(false);  };
 
             mOptionsView->addComponentListener(this);
             firsttime = true;
