@@ -113,7 +113,7 @@ jobs:
           $env:SB_UI_CMD = $dir
           $p = Start-Process -PassThru "build/SonoBus_artefacts/Release/Standalone/SonoBus RP.exe"
           Start-Sleep 20
-          foreach ($c in @("stat", "answer 0", "close", "tabwalk main", "soundboard", "tabwalk soundboard", "settings", "tabwalk settings", "stat")) {
+          foreach ($c in @("stat", "answer 0", "close", "tabwalk main", "soundboard", "sounds 3", "tabwalk soundboard", "settings", "tabwalk settings", "stat")) {
             Set-Content -Path (Join-Path $dir "cmd.txt") -Value $c -NoNewline
             for ($i = 0; $i -lt 20 -and (Test-Path (Join-Path $dir "cmd.txt")); $i++) { Start-Sleep -Milliseconds 500 }
             Start-Sleep 2

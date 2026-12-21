@@ -292,6 +292,19 @@ void SoundboardView::updateButton(SonoPlaybackProgressButton * playbackButton, S
 
     playbackButton->setButtonText(sample.getName());
     playbackButton->setTooltip(sample.getName());
+    // A sound with no name (left blank when it was added) would be read as just "button": name it by its file,
+    // or say it is empty, which is what pressing it then sets up
+    if (sample.getName().trim().isEmpty()) {
+        const auto url = sample.getFileURL();
+        String file;
+        if (! url.isEmpty())
+            file = url.isLocalFile() ? url.getLocalFile().getFileNameWithoutExtension()
+                                     : URL::removeEscapeChars(url.getFileName()).upToLastOccurrenceOf(".", false, false);
+        playbackButton->setTitle(file.isNotEmpty() ? TRANS("Sound with no name") + ", " + file
+                                                   : TRANS("Empty sound, press to choose a file"));
+    }
+    else
+        playbackButton->setTitle({});   // read by its name
 
     auto buttonAddress = playbackButton;
     if (sample.getButtonBehaviour() == SoundSample::ButtonBehaviour::HOLD) {
@@ -1177,3 +1190,14 @@ void HoldSampleButtonMouseListener::mouseUp(const MouseEvent& event)
     }
 }
 
+
+void SoundboardView::addSamplesForTest(int count)
+{
+    if (processor->getNumberOfSoundboards() == 0)
+        processor->addSoundboard("Test board", true);
+    for (int i = 1; i <= count; ++i)
+        processor->addSoundSample("Sound " + String(i), {});
+    processor->addSoundSample({}, {});   // a sound left with no name, as Add sound can leave one
+    updateSoundboardSelector();
+    rebuildButtons();
+}

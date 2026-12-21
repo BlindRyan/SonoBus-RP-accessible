@@ -80,6 +80,9 @@ public:
     // Narrowest panel width that keeps the title and the control row whole
     int getMinimumWidth() const;
 
+    // Test aid: a soundboard with some sound buttons, for checking what a screen reader hears
+    void addSamplesForTest(int count);
+
 private:
     void updateBoardSelectorTooltip();
 
