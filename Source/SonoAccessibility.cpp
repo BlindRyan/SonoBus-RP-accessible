@@ -104,13 +104,20 @@ KeyListener& spacePressesButton()
     return listener;
 }
 
+// A slider's value box: the slider is already the Tab stop and says its value, and the box itself is reported
+// only as the window around it (the host's window, in a plugin), so Tab steps over it. It still opens with a double-click.
+static bool isSliderValueBox (Component* c)
+{
+    return dynamic_cast<Label*> (c) != nullptr && dynamic_cast<Slider*> (c->getParentComponent()) != nullptr;
+}
+
 // Steps over components marked with noTabStopProperty, over controls of zero size (laid out for another view:
 // they cannot be seen or clicked) and over scroll areas (the controls inside are the stops, scrolled into view
 // as they get focus); a screen reader would only name the window around them.
 static bool isNoTabStop (Component* c)
 {
     return c != nullptr && (c->getProperties().contains (noTabStopProperty) || c->getWidth() <= 0 || c->getHeight() <= 0
-                            || dynamic_cast<Viewport*> (c) != nullptr);
+                            || dynamic_cast<Viewport*> (c) != nullptr || isSliderValueBox (c));
 }
 
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)

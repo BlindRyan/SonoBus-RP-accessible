@@ -1554,6 +1554,9 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     commandManager.commandStatusChanged();
     
     setWantsKeyboardFocus(true);
+    // It takes the keyboard for its shortcuts, but as a Tab stop a screen reader only hears the window, and in a
+    // plugin host that can be the host's own window, so Tab steps over it
+    getProperties().set(SonoAccessibility::noTabStopProperty, true);
     
     startTimer(PeriodicUpdateTimerId, 1000);
 
@@ -3688,7 +3691,7 @@ static String sbTabWalk(Component& root)
     return out;
 }
 
-// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | scale <f> | tabwalk <name> | stat
+// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | soundboard [0] | scale <f> | tabwalk <name> | stat
 void SonobusAudioProcessorEditor::runUiCommand()
 {
     const File f = mUiCmdDir.getChildFile("cmd.txt");
@@ -3715,6 +3718,7 @@ void SonobusAudioProcessorEditor::runUiCommand()
     else if (verb == "settings") showSettings(arg != "0");
     else if (verb == "scale") applyUiScale(jlimit(0.5f, 3.0f, arg.getFloatValue()));
     else if (verb == "video") showVDONinjaView(arg != "0");
+    else if (verb == "soundboard") showSoundboardPanel(arg != "0");
     else if (verb == "tabwalk") {
         Component* root = this;
         if (modal != nullptr) root = modal;
@@ -4083,6 +4087,7 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
             mOptionsView->setupLocalisation = [this](const String & lang) {  return setupLocalisation(lang);  };
             mOptionsView->saveSettingsIfNeeded = [this]() {  if (saveSettingsIfNeeded) saveSettingsIfNeeded();  };
             mOptionsView->updateKeybindings = [this]() {  updateUseKeybindings();  };
+            mOptionsView->onCloseRequested = [this]() {  showSettings(false);  };
 
             mOptionsView->addComponentListener(this);
             firsttime = true;
