@@ -2,6 +2,18 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-21
+
+### SonoBus RP 1.4.6 (Mac, Linux, Windows)
+
+- Screen readers: Settings now ends with a Close button you can reach with Tab (read as "Close settings"; Enter or Space closes Settings and puts you back on the Settings button). Thanks to BlindRyan.
+- Screen readers: Tab no longer stops on the small value box under each slider (the slider itself says its value; a double-click still opens the box) or on the main window itself, places a screen reader could only call "the window". Thanks to BlindRyan.
+- Screen readers: the Your Name box is read as "Your Name" when it is empty, and a Soundboard sound left without a name is read by its file name ("Sound with no name, ...") or as "Empty sound, press to choose a file" instead of just "button". Thanks to BlindRyan.
+
+### SonoBus RP Plugins 1.4.6 (Mac AU + VST3, Windows VST3)
+
+- Everything of SonoBus RP 1.4.4, 1.4.5 and 1.4.6 that applies to the plugin, including all their screen reader fixes and the video settings in the video link window (the plugins were at 1.4.3 until now).
+
 ## 2026-12-20
 
 ### SonoBus RP 1.4.5 (Mac, Linux, Windows)
