@@ -74,7 +74,9 @@ void HubGeoResolver::stop() {
 }
 
 std::string HubGeoResolver::locationFor(const std::string& ip, bool lan, bool enabled) {
-    if (lan || isPrivateIp(ip)) return "LAN";
+    if (lan) return "LAN";
+    if (ip.empty()) return "";   // an address the hub has forgotten
+    if (isPrivateIp(ip)) return "LAN";
     if (!enabled) return "";
     std::lock_guard<std::mutex> g(mLock);
     auto it = mCache.find(ip);

@@ -132,7 +132,6 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
     mBufferTimeSlider->setTooltip(TRANS("This controls controls the default jitter buffer size to start with. When using the Auto modes, it is recommended to keep the value at the minimum so it starts from the lowest possible value. Generally you will only want to set this higher if you are using a Manual mode default which is not recommended."));
 
-    mBufferTimeAttachment     = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.getValueTreeState(), SonobusAudioProcessor::paramDefaultNetbufMs, *mBufferTimeSlider);
 
     mOptionsAutosizeDefaultChoice = std::make_unique<SonoChoiceButton>();
     mOptionsAutosizeDefaultChoice->setTitle(TRANS("Default Jitter Buffer Mode"));
@@ -181,7 +180,7 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     mOptionsLanguageChoice = std::make_unique<SonoChoiceButton>();
     mOptionsLanguageChoice->setTitle(TRANS("Language"));
     mOptionsLanguageChoice->addChoiceListener(this);
-    // changing language asks to restart the app, so don't apply it on every arrow key press
+    // a change asks for a restart: not on every arrow key
     mOptionsLanguageChoice->setArrowKeysChangeSelection(false);
     auto overridelang = processor.getLanguageOverrideCode();
     int langsel = -1;
@@ -289,7 +288,6 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     mOptionsUseSpecificUdpPortButton->addListener(this);
 
     mOptionsDynamicResamplingButton = std::make_unique<ToggleButton>(TRANS("Use Drift Correction (NOT RECOMMENDED)"));
-    mDynamicResamplingAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (processor.getValueTreeState(), SonobusAudioProcessor::paramDynamicResampling, *mOptionsDynamicResamplingButton);
 
     mOptionsAutoReconnectButton = std::make_unique<ToggleButton>(TRANS("Auto-Reconnect to Last Stage"));
     mAutoReconnectAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (processor.getValueTreeState(), SonobusAudioProcessor::paramAutoReconnectLast, *mOptionsAutoReconnectButton);
@@ -412,6 +410,22 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     mVersionLabel->setJustificationType(Justification::centredRight);
 
     addAndMakeVisible(mSettingsTab.get());
+
+    mCloseButton = std::make_unique<TextButton>("closesettings");
+    mCloseButton->setButtonText(TRANS("Close"));
+    mCloseButton->setTitle(TRANS("Close settings"));
+    mCloseButton->setLookAndFeel(&smallLNF);
+    mCloseButton->setWantsKeyboardFocus(true);
+    mCloseButton->addKeyListener(&SonoAccessibility::spacePressesButton());
+    // Called later, from the message loop: closing deletes the pop-up this button is in
+    Component::SafePointer<OptionsView> safeThis (this);
+    mCloseButton->onClick = [safeThis]() {
+        MessageManager::callAsync([safe = safeThis]() {
+            if (safe != nullptr && safe->onCloseRequested) safe->onCloseRequested();
+        });
+    };
+    addAndMakeVisible(mCloseButton.get());
+    escapeCloses.close = [this]() { mCloseButton->triggerClick(); };
 
 #if ! SONOBUSPLUS_BUILD   // Dead in hub mode — every hub stream follows the main-screen buffer button
     mOptionsComponent->addAndMakeVisible(mOptionsAutosizeStaticLabel.get());
@@ -574,8 +588,7 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 
     mSettingsTab->setFocusContainerType(FocusContainerType::none);
     mSettingsTab->getTabbedButtonBar().setFocusContainerType(FocusContainerType::none);
-    // The tab buttons themselves take focus; the strip and the tab panel around them
-    // would only be empty stops for a screen reader.
+    // The tab buttons take the keyboard; the strip and the panel around them are no stops
     mSettingsTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
     mSettingsTab->setWantsKeyboardFocus(false);
     for (auto * vp : { mAudioOptionsViewport.get(), mOtherOptionsViewport.get(), mRecordOptionsViewport.get() }) {
@@ -666,6 +679,7 @@ void OptionsView::configLevelSlider(Slider * slider)
 void OptionsView::configEditor(TextEditor *editor, bool passwd)
 {
     editor->addListener(this);
+    editor->addKeyListener(&escapeCloses);   // a text box keeps Escape, so Settings would not close from it
     if (passwd)  {
         editor->setIndents(8, 6);
     } else {
@@ -753,6 +767,7 @@ void OptionsView::updateState(bool ignorecheck)
         if (dispath.startsWith(".")) dispath = recdir.getFullPathName();
     }
     mRecLocationButton->setButtonText(dispath);
+    mRecLocationButton->setTitle(TRANS("Record Location") + ": " + dispath);
     updateCutTooltips();
 
     CompressorParams limparams;
@@ -769,7 +784,6 @@ void OptionsView::updateState(bool ignorecheck)
     }
     if (mOptionsAllowBluetoothInput && getAllowBluetoothInputValue) {
         Value * val = getAllowBluetoothInputValue();
-    mRecLocationButton->setTitle(TRANS("Record Location") + ": " + dispath);
         mOptionsAllowBluetoothInput->setToggleState((bool)val->getValue(), dontSendNotification);
     }
 }
@@ -1071,8 +1085,13 @@ void OptionsView::updateLayout()
     mainBox.items.clear();
     mainBox.flexDirection = FlexBox::Direction::column;
     mainBox.items.add(FlexItem(100, minitemheight, *mSettingsTab).withMargin(0).withFlex(1));
+    closeBox.items.clear();
+    closeBox.flexDirection = FlexBox::Direction::row;
+    closeBox.items.add(FlexItem(4, 4).withFlex(1));
+    closeBox.items.add(FlexItem(90, 28, *mCloseButton).withMargin(0).withFlex(0));
+    mainBox.items.add(FlexItem(100, 34, closeBox).withMargin(FlexItem::Margin(4, 6, 2, 6)).withFlex(0));
 
-    prefHeight = jmax(minOptionsHeight, minRecOptionsHeight) + mSettingsTab->getTabBarDepth();
+    prefHeight = jmax(minOptionsHeight, minRecOptionsHeight) + mSettingsTab->getTabBarDepth() + 40;
 }
 
 void OptionsView::resized()  {
@@ -1518,7 +1537,7 @@ void OptionsView::chooseRecDirBrowser()
 
 void OptionsView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
-    // pop tips are visual only; also speak them for screen reader users
+    // also spoken, for screen readers
     SonoAccessibility::announce(message);
 
     popTip.reset(new BubbleMessageComponent());

@@ -49,11 +49,10 @@ public:
     bool isHere(const Stage& s) const;                 // the stage this player is in
     bool joinByName(const juce::String& name);         // the same as Connect on that row
     juce::String counters() const;                     // list requests and pings sent so far
-    void touched();                                    // someone is using the list: full refresh rate
+    void touched();                                    // someone is using the list (click, scroll, sort, typing): full rate
     void joinRefused(const juce::String& stage, const juce::String& why);   // asks again when a saved password was rejected
     void showNotice(const juce::String& text);         // why a join was refused, kept in view for a while; empty clears it
 
-    void mouseMove(const juce::MouseEvent&) override { touched(); }
     void mouseDown(const juce::MouseEvent&) override { touched(); }
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
         touched();
@@ -125,7 +124,8 @@ private:
     juce::uint32 mTouchedAt = 0;
     int mNumNeed = 0, mInstMin = 0;     // player table: number column and instrument caption widths, measured
     int mNameNeed = 0, mInstNeed = 0;   // widest player name and instrument in the list
-    bool mIdle = false;
+    int mPace = 0;   // 0 = full rate, 1 = slowed, 2 = pings paused (by time since the last touch)
+    void setPace(int pace);
     int mShown = 0, mShownPlayers = 0, mAttempts = 0;
     bool mReached = false, mEverReached = false, mTestData = false, mRebuilding = false;
 

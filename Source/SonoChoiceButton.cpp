@@ -97,6 +97,11 @@ bool SonoChoiceButton::keyPressed (const KeyPress& key)
             if (key.isKeyCode(KeyPress::downKey) || key.isKeyCode(KeyPress::rightKey))
                 return selectAdjacentItem(1);
         }
+        else if (!mods.isAnyModifierKeyDown() && (key.isKeyCode(KeyPress::upKey) || key.isKeyCode(KeyPress::downKey))) {
+            // Up / Down open the list: the arrows move in it and nothing changes until Enter (Esc keeps the old choice)
+            showPopup();
+            return true;
+        }
     }
 
     return SonoTextButton::keyPressed(key);

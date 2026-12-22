@@ -198,6 +198,13 @@ static int32_t sink_tap_int(const char* name, int32_t def, bool* set){
     return def;
 }
 
+// 1 in the hub (it sets SB_HUB_SINKS in its own process before its first sink), 0 in a player: the default of
+// the changes that are for the hub's sinks. Their own switches still decide when set.
+static int32_t sink_hub_default(){
+    const char* e = getenv("SB_HUB_SINKS");
+    return (e && *e && atoi(e) > 0) ? 1 : 0;
+}
+
 // SB_AOO_RESAMP_FLAT=0: the drift resampler table uses Kaiser beta 8 / cutoff 0.92 instead of the flat shape.
 // Read once, when the table is built at setup time.
 extern "C" int32_t aoo_sb_resamp_flat_on(){
@@ -747,6 +754,17 @@ int32_t aoo::sink::handle_message(const char *data, int32_t n,
                                 s.endpoint(), s.id(), (unsigned)s.get_current_salt());
                     }
                 }
+                // The short form names its stream only by a tag. A stream of this sender that stands still here
+                // may be the one this packet belongs to, with its format message lost: ask for the format again.
+                // Latency: none; this is the path of a packet that is thrown away.
+                static const bool ask = sink_tap_int("SB_AOO_SHORT_ASK", 1, nullptr) != 0;   // 0 = never ask (test)
+                if (ask) {
+                    const int64_t now_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    for (auto& s : sources_) {
+                        if (s.endpoint() == endpoint) s.ask_format_if_stalled(now_ms);
+                    }
+                }
                 return 0;
             }
         }
@@ -1013,6 +1031,15 @@ int32_t sink::handle_format_message(void *endpoint, aoo_replyfn fn,
         src->set_protocol_flags(protocol_flags_);
         fprintf(stderr, "[AOO-FORMAT] ADDED new source_desc: ep=%p id=%d salt=0x%x (sources_ now=%d)\n",
                 endpoint, id, (unsigned)salt, (int)sources_.size());
+    }
+    // Test only, SB_AOO_TEST_DROP_FORMAT=<n>: the first n format messages of every new stream are thrown away
+    // here, as if they had been lost on the way. Off by default.
+    {
+        static const int32_t drop = sink_tap_int("SB_AOO_TEST_DROP_FORMAT", 0, nullptr);
+        if (drop > 0 && src->test_drop_format(salt, drop)){
+            fprintf(stderr, "[AOO-FORMAT] TEST dropped a format of id=%d salt=0x%x\n", id, (unsigned)salt);
+            return 0;
+        }
     }
     note_source_change();   // A new or re-announced source starts a churn window for every source in this sink
 
@@ -1320,6 +1347,7 @@ void source_desc::do_update(const sink &s){
             drift_last_t_ = -1; drift_ewma_bps_ = 0; drift_level_ewma_ = -1; drift_dirty_sec_ = 0;
             if (!reg_learned_) drift_ppm_ = 0;
             drift_trim_ppm_ = 0; lvl_init_ = false; lvl_t_ = -1; lvl_sum_ = 0; lvl_n_ = 0; lvl_dirty_seen_ = 0;
+            lvl_hist_n_ = 0; lvl_credit_ = 0; lvl_target_seen_ = 0; lvl_restore_t_ = -1e9;
             drift_publish();
             reg_t0_ = -1; reg_last_ = -1; reg_block_until_ = -1; reg_dirty_seen_ = 0; reg_nb_ = 0; reg_ns_ = 0; reg_next_cp_ = 20;
             if (drift_on_ || hq_tap > 0){
@@ -2089,7 +2117,10 @@ bool source_desc::process(const sink& s, aoo_sample *buffer, int32_t stride, int
             const int32_t owed = (holding || dry_) ? 0 : std::max<int32_t>(0, adapt_grow_pub_.load(std::memory_order_relaxed));
             const double sr = (double) std::max<int32_t>(1, s.samplerate());
             const double srcsr = (double) std::max<int32_t>(1, decoder_->samplerate());
-            const double want = owed > 0 ? std::min(gmax, std::sqrt(8.0 * gmax * (double) owed / srcsr)) : 0.0;
+            // frames owed by a level restore are gained more gently than the glide's own speed
+            const int32_t capppm = adapt_grow_cap_ppm_pub_.load(std::memory_order_relaxed);
+            const double gm = capppm > 0 ? std::min(gmax, capppm * 1e-6) : gmax;
+            const double want = owed > 0 ? std::min(gm, std::sqrt(8.0 * gm * (double) owed / srcsr)) : 0.0;
             const double dg = gmax * (double) numsampleframes / (0.25 * sr);
             adapt_grow_g_ += std::max(-dg, std::min(dg, want - adapt_grow_g_));
             if (owed > 0){
@@ -3223,6 +3254,14 @@ bool source_desc::drift_fast_tick(const sink& s, double now){
             const double margin = reg_nb_ < 80 ? 3.0 : 2.0;
             const bool confirmed = reg_prev_se_ >= 0 && std::fabs(ppm - reg_prev_ppm_) <= 3.0 * (se + reg_prev_se_);
             if (confirmed && std::fabs(ppm - drift_ppm_) > margin * se) apply(ppm);
+            else {
+                // A long window knows the rate better than the short one that set the correction, but its result
+                // rarely clears the margin above, so a first lock that is 2 ppm off stayed 2 ppm off. From 160 s
+                // on a confirmed result moves the correction half of the way, 3 ppm at most (hub sinks; SB_AOO_DRIFT_REFINE=0/1 decides).
+                static const int32_t refine = sink_tap_int("SB_AOO_DRIFT_REFINE", sink_hub_default(), nullptr);
+                if (refine && confirmed && reg_nb_ >= 160 && std::fabs(ppm - drift_ppm_) > 0.5)
+                    apply(drift_ppm_ + std::max(-3.0, std::min(3.0, 0.5 * (ppm - drift_ppm_))));
+            }
             reg_prev_ppm_ = ppm; reg_prev_se_ = se;
         }
         reg_next_cp_ *= 2;
@@ -3244,13 +3283,14 @@ void source_desc::drift_level_tick(double now, int32_t depth, int32_t target){
     lvl_sum_ += (double) (depth - target); lvl_n_++;
     if (now - lvl_t_ < 1.0) return;
     const bool clean = lvl_dirty_seen_ == drift_dirty_sec_ && !gated_.load(std::memory_order_relaxed) && lvl_n_ >= 20;
+    // test taps: the band's edges in tenths of a block, and the pull beyond them in tenths of a ppm per block
+    static const double lo = 0.1 * sink_tap_int("SB_AOO_DRIFT_LEVEL_LO10", 3, nullptr);
+    static const double hi = std::max(lo, 0.1 * sink_tap_int("SB_AOO_DRIFT_LEVEL_HI10", 7, nullptr));
+    level_restore_tick(now, clean, clean ? lvl_sum_ / lvl_n_ - 0.5 * (cb_blocks_pub_.load(std::memory_order_relaxed) - 1) : 0.0, lo, target);
     if (clean){
         const double err = lvl_sum_ / lvl_n_;                  // depth on arrival against the target, as the governor reads it
         if (!lvl_init_){ lvl_ewma_ = err; lvl_init_ = true; }
         else lvl_ewma_ += (err - lvl_ewma_) / 20.0;           // about 20 s
-        // test taps: the band's edges in tenths of a block, and the pull beyond them in tenths of a ppm per block
-        static const double lo = 0.1 * sink_tap_int("SB_AOO_DRIFT_LEVEL_LO10", 3, nullptr);
-        static const double hi = std::max(lo, 0.1 * sink_tap_int("SB_AOO_DRIFT_LEVEL_HI10", 7, nullptr));
         static const double gain = std::max(0.0, 0.1 * sink_tap_int("SB_AOO_DRIFT_LEVEL_GAIN10", 100, nullptr));
         const double lvl = lvl_ewma_ - 0.5 * (cb_blocks_pub_.load(std::memory_order_relaxed) - 1);
         const double over = lvl > hi ? lvl - hi : (lvl < lo ? lvl - lo : 0.0);
@@ -3260,6 +3300,66 @@ void source_desc::drift_level_tick(double now, int32_t depth, int32_t target){
         if (trace > 0 && ++lvl_log_ >= 10){ lvl_log_ = 0; sink_evlog("asrc_trim_ppm10", (int32_t) std::lround(drift_trim_ppm_ * 10.0)); sink_evlog("asrc_lvl10", (int32_t) std::lround(lvl * 10.0)); }
     }
     lvl_t_ = now; lvl_sum_ = 0; lvl_n_ = 0; lvl_dirty_seen_ = drift_dirty_sec_;
+}
+
+// Network thread, once a second, from the level trim. sec_lvl is this second's depth on arrival against the target
+// (the band lo..hi is where it belongs). A sender whose host skipped audio cycles has sent that many blocks fewer
+// than its clock ran: the level is short by them from then on. The clock lock leaves such a step out (it is not a
+// rate), the governor only removes surplus, and the trim's few ppm need minutes per block, so the skips added up
+// until the buffer ran dry. Here a level that sits a block or more under the band is brought back by playing
+// slightly slower (SB_AOO_LEVEL_RESTORE_PPM, 2000 = 0.2 %) until the missing blocks are gained: no splice and
+// nothing inserted.
+// The level is judged on the median of the last clean seconds at this target, so a reading that wobbles from
+// second to second does not decide. A stream may be restored three times; it earns that again whenever its median
+// shows the level is less than a block short, which is where a restore leaves it. A stream whose level never gets
+// there is left alone.
+// On for the hub's sinks; SB_AOO_LEVEL_RESTORE=0/1 decides.
+void source_desc::level_restore_tick(double now, bool clean, double sec_lvl, double lo, int32_t target){
+    static const int32_t on = sink_tap_int("SB_AOO_LEVEL_RESTORE", sink_hub_default(), nullptr);
+    static const int32_t cap_ppm = std::max<int32_t>(100, std::min<int32_t>(10000, sink_tap_int("SB_AOO_LEVEL_RESTORE_PPM", 2000, nullptr)));
+    static const int32_t trace = sink_tap_int("SB_AOO_DEPTH_TRACE", 0, nullptr);
+    if (!on || !decoder_) return;
+    const int32_t hist_max = (int32_t) (sizeof(lvl_hist_) / sizeof(lvl_hist_[0]));
+    const int32_t credit_was = lvl_credit_;
+    auto median = [this](int32_t from, int32_t n){   // the lower middle value of n seconds starting at 'from'
+        float v[sizeof(lvl_hist_) / sizeof(lvl_hist_[0])];
+        std::copy(lvl_hist_ + from, lvl_hist_ + from + n, v);
+        std::sort(v, v + n);
+        return (double) v[(n - 1) / 2];
+    };
+    if (target != lvl_target_seen_){   // a new target moves the level by itself
+        lvl_target_seen_ = target; lvl_hist_n_ = 0;
+        return;
+    }
+    if (!clean) lvl_hist_n_ = 0;
+    else {
+        if (trace > 0) sink_evlog("lvl_sec10", (int32_t) std::lround(sec_lvl * 10.0));
+        if (lvl_hist_n_ == hist_max){ std::copy(lvl_hist_ + 1, lvl_hist_ + hist_max, lvl_hist_); lvl_hist_n_--; }
+        lvl_hist_[lvl_hist_n_++] = (float) sec_lvl;
+        if (lvl_hist_n_ >= 5){
+            if (median(0, lvl_hist_n_) > lo - 1.0) lvl_credit_ = 3;   // the level holds at this target
+            // a block or more under the band in four of the last five seconds, the newest among them
+            const int32_t from = lvl_hist_n_ - 5;
+            int32_t low = 0;
+            for (int32_t i = from; i < lvl_hist_n_; i++) if (lvl_hist_[i] <= lo - 1.0) low++;
+            if (low >= 4 && sec_lvl <= lo - 1.0 && lvl_credit_ > 0 && now - lvl_restore_t_ >= 10.0
+                && adapt_glide_max() > 0 && adapt_grow_pub_.load(std::memory_order_relaxed) <= 0
+                && !adapt_glide_active_.load(std::memory_order_relaxed) && !adapt_shrink_pending_){
+                const int32_t bs = std::max<int32_t>(1, decoder_->blocksize());
+                const int32_t max_blocks = std::max<int32_t>(1, (int32_t) (0.010 * decoder_->samplerate()) / bs);   // 10 ms at most in one go
+                // whole blocks short of the band's lower edge, rounded down: a restore never overshoots
+                const int32_t blocks = std::max<int32_t>(1, std::min<int32_t>(max_blocks, (int32_t) std::floor(lo - median(from, 5))));
+                adapt_grow_cap_ppm_pub_.store(cap_ppm, std::memory_order_relaxed);
+                adapt_grow_pub_.store(blocks * bs, std::memory_order_relaxed);
+                adapt_grow_open_ = true;
+                drift_silence_frames_ += (int64_t) blocks * audioqueue_.blocksize();   // a level move, as with the refill
+                sink_evlog("level_restore", blocks);
+                sink_evlog("level_restore_lvl10", (int32_t) std::lround(sec_lvl * 10.0));
+                lvl_restore_t_ = now; lvl_credit_--; lvl_hist_n_ = 0;
+            }
+        }
+    }
+    if (trace > 0 && lvl_credit_ != credit_was) sink_evlog("lvl_credit", lvl_credit_);
 }
 
 void source_desc::drift_tick(const sink& s, double now, int32_t depth, int32_t target){
@@ -4059,6 +4159,7 @@ bool source_desc::grow_glide(int32_t blocks){
                       && want <= (int32_t) (0.010 * decoder_->samplerate());
     if (take || owed > 0) adapt_grow_pub_.store(take ? want : 0, std::memory_order_relaxed);
     if (take){
+        adapt_grow_cap_ppm_pub_.store(0, std::memory_order_relaxed);   // a grown target is reached at the glide's own speed
         adapt_grow_open_ = true;
         drift_silence_frames_ += (int64_t) blocks * audioqueue_.blocksize();   // a level move, as with the refill
         sink_evlog("adapt_grow_glide", blocks);

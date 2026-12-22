@@ -539,7 +539,8 @@ public:
     {
     }
 
-    String getTitle() const override  { return label.getText(); }
+    // An editable label with a title is read by its title, its text being the value, so it is named when empty
+    String getTitle() const override  { return label.isEditable() && label.getTitle().isNotEmpty() ? label.getTitle() : label.getText(); }
     String getHelp() const override   { return label.getTooltip(); }
 
     AccessibleState getCurrentState() const override

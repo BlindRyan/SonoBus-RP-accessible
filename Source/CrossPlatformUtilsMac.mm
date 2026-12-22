@@ -23,6 +23,13 @@ void getSafeAreaInsets(void * component, float & top, float & bottom, float & le
 }
 
 
+bool sbEndNativeModalSession()
+{
+    if ([NSApp modalWindow] == nil) return false;
+    [NSApp abortModal];
+    return true;
+}
+
 void disableAppNap() {
     // Does the App Nap API even exist on this Mac?
     if ([[NSProcessInfo processInfo] respondsToSelector:@selector(beginActivityWithOptions:reason:)]) {

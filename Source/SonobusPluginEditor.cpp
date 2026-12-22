@@ -9,7 +9,34 @@
 #include "SonoAccessibility.h"
 #include "ScreenReaderAnnouncer.h"
 #include "SonobusPluginEditor.h"
+#include <typeinfo>
 #include "SonobusPlusVersion.h"
+
+#if (JUCE_WINDOWS || JUCE_LINUX)
+// The window's menu bar as a Tab stop: named for screen readers (JUCE leaves the bar itself out of the tree, so its stop
+// was read as the window), and Enter, Space or Down open the first menu; Left and Right open the neighbours, as before.
+class SbMenuBarComponent : public MenuBarComponent
+{
+public:
+    using MenuBarComponent::MenuBarComponent;
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if ((key.isKeyCode (KeyPress::returnKey) || key.isKeyCode (KeyPress::spaceKey) || key.isKeyCode (KeyPress::downKey))
+            && ! key.getModifiers().isAnyModifierKeyDown()) {
+            showMenu (0);
+            return true;
+        }
+        return MenuBarComponent::keyPressed (key);
+    }
+
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override
+    {
+        return std::make_unique<AccessibilityHandler> (*this, AccessibilityRole::menuBar,
+                                                       AccessibilityActions().addAction (AccessibilityActionType::press, [this] { showMenu (0); }));
+    }
+};
+#endif
 
 #include "BeatToggleGrid.h"
 
@@ -781,9 +808,6 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramMainReverbModel, this);
     processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramMainReverbEnabled, this);
     processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramSendChannels, this);
-    processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramInMonitorMonoPan, this);
-    processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramInMonitorPan1, this);
-    processor.getValueTreeState().addParameterListener (SonobusAudioProcessor::paramInMonitorPan2, this);
 
 
     mConnectButton = std::make_unique<SonoTextButton>("directconnect");
@@ -1491,7 +1515,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 #endif
 
 #if (JUCE_WINDOWS || JUCE_LINUX)
-        mMenuBar = std::make_unique<MenuBarComponent>(menuBarModel.get());
+        mMenuBar = std::make_unique<SbMenuBarComponent>(menuBarModel.get());
         mMenuBar->setTitle(TRANS("Menu bar"));
         //mMenuBar->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         mMenuBar->setWantsKeyboardFocus(true);
@@ -1523,14 +1547,16 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     // handles registering commands
     updateUseKeybindings();
 
-    // Keep whatever has keyboard focus scrolled into view, so screen readers
-    // never see the focused control as "offscreen".
+    // Whatever has the keyboard is scrolled into view (screen readers treat a hidden control as off screen)
     SonoAccessibility::installFocusScroller();
     setTitle(TRANS("SonoBus RP main window"));
         
     commandManager.commandStatusChanged();
     
     setWantsKeyboardFocus(true);
+    // It takes the keyboard for its shortcuts, but as a Tab stop a screen reader only hears the window, and in a
+    // plugin host that can be the host's own window, so Tab steps over it
+    getProperties().set(SonoAccessibility::noTabStopProperty, true);
     
     startTimer(PeriodicUpdateTimerId, 1000);
 
@@ -1581,9 +1607,6 @@ SonobusAudioProcessorEditor::~SonobusAudioProcessorEditor()
     processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramMainReverbModel, this);
     processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramMainReverbEnabled, this);
     processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramSendChannels, this);
-    processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramInMonitorMonoPan, this);
-    processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramInMonitorPan1, this);
-    processor.getValueTreeState().removeParameterListener (SonobusAudioProcessor::paramInMonitorPan2, this);
 
 
     
@@ -3162,6 +3185,17 @@ void SonobusAudioProcessorEditor::handleURL(const String & urlstr)
     URL url(urlstr);
     if (url.isWellFormed()) {
         if (currConnected && currGroup.isNotEmpty()) {
+            {   // A link to the stage we are on: nothing to do
+                const auto & names = url.getParameterNames();
+                int ind = names.indexOf("stage", true);
+                if (ind < 0) ind = names.indexOf("g", true);
+                const String scheme = url.getScheme();
+                String hostpart;
+                if (scheme == "sonobusrp" || scheme == "sonobusplus" || scheme == "sonobus") hostpart = url.getDomain();
+                else if (const int s = names.indexOf("s", true); s >= 0) hostpart = url.getParameterValues()[s];
+                if (ind >= 0 && url.getParameterValues()[ind].trim() == currGroup
+                    && hostpart.upToFirstOccurrenceOf(":", false, true).equalsIgnoreCase(currConnectionInfo.serverHost)) return;
+            }
             AlertWindow::showMessageBoxAsync(AlertWindow::InfoIcon, TRANS("Already in a stage"),
                                              TRANS("Disconnect from this stage, then open the link again."));
             return;
@@ -3236,6 +3270,7 @@ void SonobusAudioProcessorEditor::showMetConfig(bool flag)
     if (flag && metCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this; 
         
@@ -3287,6 +3322,7 @@ void SonobusAudioProcessorEditor::showEffectsConfig(bool flag)
     if (flag && effectsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         
         Component* dw = this; 
@@ -3346,6 +3382,7 @@ void SonobusAudioProcessorEditor::showPatchbay(bool flag)
     if (flag && patchbayCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
         
@@ -3384,6 +3421,7 @@ void SonobusAudioProcessorEditor::showLatencyMatchView(bool show)
     if (show && latmatchCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3435,6 +3473,7 @@ void SonobusAudioProcessorEditor::showVDONinjaView(bool show, bool fromVideoButt
     if (show && vdoninjaViewCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3470,6 +3509,19 @@ void SonobusAudioProcessorEditor::showVDONinjaView(bool show, bool fromVideoButt
         Rectangle<int> bounds =  dw->getLocalArea(nullptr, fromVideoButton ? mVideoButton->getScreenBounds() : linkArrowScreenBounds());
         DBG("callout bounds: " << bounds.toString());
         vdoninjaViewCalloutBox = & CallOutBox::launchAsynchronously (std::move(wrap), bounds , dw, false);
+
+        // The Advanced fold adds or removes a row: fit the box to the new height.
+        mVDONinjaView->onRowsChanged = [this, bounds]() {
+            auto * box = dynamic_cast<CallOutBox*>(vdoninjaViewCalloutBox.get());
+            if (box == nullptr || mVDONinjaView == nullptr) return;
+            auto * port = mVDONinjaView->findParentComponentOfClass<Viewport>();
+            if (port == nullptr) return;
+            const int w = mVDONinjaView->getWidth();
+            const int h = mVDONinjaView->getMinimumContentBounds().getHeight() + mVDONinjaView->getMinimumHeaderBounds().getHeight();
+            mVDONinjaView->setSize(w, h);
+            port->setSize(w, jmin(h, getHeight() - 24));
+            box->updatePosition(bounds, getLocalBounds());
+        };
         if (CallOutBox * box = dynamic_cast<CallOutBox*>(vdoninjaViewCalloutBox.get())) {
             box->setDismissalMouseClicksAreAlwaysConsumed(true);
         }
@@ -3488,6 +3540,7 @@ void SonobusAudioProcessorEditor::showSuggestGroupView(bool show)
     if (show && suggestNewGroupViewCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -3541,7 +3594,104 @@ void SonobusAudioProcessorEditor::showSuggestGroupView(bool show)
 }
 
 
-// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | stat
+// Test aid: what Tab reaches from the focused control (or the window's first stop), one line per stop, with what a
+// screen reader is given for it. No key events: the window's own focus traverser is asked for each next stop.
+static String sbTabWalk(Component& root)
+{
+    Component* top = root.getTopLevelComponent();
+    Component* start = Component::getCurrentlyFocusedComponent();
+    if (start == nullptr || ! (root.isParentOf(start) || &root == start)) {
+        std::function<Component*(Component&)> first = [&](Component& c) -> Component* {
+            for (auto* k : c.getChildren()) {
+                if (! k->isVisible() || ! k->isEnabled()) continue;
+                if (k->getWantsKeyboardFocus() && k->isShowing() && k->getWidth() > 0 && k->getHeight() > 0) return k;
+                if (auto* f = first(*k)) return f;
+            }
+            return nullptr;
+        };
+        start = first(root);
+    }
+    if (start == nullptr) return "no focusable control\n";
+    auto describe = [](AccessibilityHandler* h) {
+        if (h == nullptr) return String("nothing");
+        String t = "role " + String((int) h->getRole()) + " '" + h->getTitle() + "'";
+        if (auto* v = h->getValueInterface()) t << " = " << v->getCurrentValueAsString();
+        return t;
+    };
+    String out;
+    int silent = 0;
+    Component* c = start;
+    for (int i = 1; i <= 400 && c != nullptr; ++i) {
+        String flags;
+        AccessibilityHandler* h = nullptr;
+        for (Component* p = c; p != nullptr && h == nullptr; p = p->getParentComponent()) h = p->getAccessibilityHandler();
+        if (c->getAccessibilityHandler() == nullptr) flags << " NO-HANDLER";
+        // What a screen reader is told has the focus (JUCE hands on to the parent while ignored or out of view)
+        AccessibilityHandler* told = h;
+        while (told != nullptr && (told->isIgnored() || ! told->isVisibleWithinParent()) && told->getParent() != nullptr)
+            told = told->getParent();
+        const bool redirected = told != c->getAccessibilityHandler();
+        String desc;
+        if (told != nullptr) desc = told->getDescription();
+        if (redirected) {
+            flags << " REPORTED-AS-PARENT";
+            // which rule hands it on: an ancestor outside its parent, outside the window, or ignored
+            for (Component* k = c; k != nullptr && k->getParentComponent() != nullptr; k = k->getParentComponent())
+                if (k->getBoundsInParent().getIntersection(k->getParentComponent()->getLocalBounds()).isEmpty()) {
+                    flags << " [outside its parent: " << typeid(*k).name() << " " << k->getBoundsInParent().toString()
+                          << " in " << typeid(*k->getParentComponent()).name() << " " << k->getParentComponent()->getLocalBounds().toString() << "]";
+                    break;
+                }
+            if (auto* peer = c->getPeer()) {
+                auto& top = peer->getComponent();
+                if (top.getLocalArea(c, c->getLocalBounds()).getIntersection(top.getLocalBounds()).isEmpty())
+                    flags << " [outside the window " << top.getLocalBounds().toString() << "]";
+            }
+            if (h != nullptr && h->isIgnored()) flags << " [ignored]";
+        }
+        if (told != nullptr && told->getTitle().isEmpty() && (told->getValueInterface() == nullptr || told->getValueInterface()->getCurrentValueAsString().isEmpty()))
+            flags << " UNNAMED";
+        const auto sb = c->getScreenBounds();
+        if (! c->isShowing()) flags << " NOT-SHOWING";
+        if (sb.isEmpty()) flags << " ZERO-SIZE";
+        else if (! top->getScreenBounds().intersects(sb)) flags << " OUTSIDE-WINDOW";
+        if (redirected || flags.contains("UNNAMED")) ++silent;
+        out << i << "\t" << typeid(*c).name() << "\t" << describe(c->getAccessibilityHandler())
+            << (redirected ? "  -> told: " + describe(told) : String())
+            << (desc.isNotEmpty() ? " | " + desc.substring(0, 60) : String()) << "\t" << sb.toString() << flags << "\n";
+        auto t = c->createKeyboardFocusTraverser();
+        Component* next = t != nullptr ? t->getNextComponent(c) : nullptr;
+        if (next == nullptr && t != nullptr) {   // at the end Tab wraps to the first control, as Component::moveKeyboardFocusToSibling does
+            if (auto* container = c->findKeyboardFocusContainer()) {
+                const auto all = t->getAllComponents(container);
+                if (! all.empty()) next = all.front();
+            }
+        }
+        if (next == nullptr || next == start) { out << "(" << (next == nullptr ? "no next stop" : "back to the first stop") << " after " << i << "; reported as another element or unnamed: " << silent << ")\n"; break; }
+        c = next;
+    }
+    // Every control inside that takes the keyboard, whatever the order: the ones a screen reader cannot name
+    int all = 0, bad = 0;
+    std::function<void(Component&)> scan = [&](Component& p) {
+        for (auto* k : p.getChildren()) {
+            if (! k->isVisible() || ! k->isEnabled()) continue;
+            if (k->getWantsKeyboardFocus() && k->isShowing() && k->getWidth() > 0 && k->getHeight() > 0
+                && ! k->getProperties().contains(SonoAccessibility::noTabStopProperty)) {
+                ++all;
+                auto* h = k->getAccessibilityHandler();
+                const bool unnamed = h == nullptr || h->isIgnored() || ! h->isVisibleWithinParent()
+                                     || (h->getTitle().isEmpty() && (h->getValueInterface() == nullptr || h->getValueInterface()->getCurrentValueAsString().isEmpty()));
+                if (unnamed) { ++bad; out << "  unnamed or not reported: " << typeid(*k).name() << " " << k->getScreenBounds().toString() << "\n"; }
+            }
+            scan(*k);
+        }
+    };
+    scan(root);
+    out << "controls inside that take the keyboard: " << all << ", unnamed or not reported: " << bad << "\n";
+    return out;
+}
+
+// Test aid: stages | close | shot <name> | join <stage> | password <text> | answer <0|1> | touch | settings [0] | video [0] | soundboard [0] | scale <f> | tabwalk <name> | stat
 void SonobusAudioProcessorEditor::runUiCommand()
 {
     const File f = mUiCmdDir.getChildFile("cmd.txt");
@@ -3565,6 +3715,16 @@ void SonobusAudioProcessorEditor::runUiCommand()
     else if (verb == "password") { auto * aw = dynamic_cast<AlertWindow*>(modal); if (aw != nullptr && aw->getTextEditor("pw") != nullptr) aw->getTextEditor("pw")->setText(arg); else out = "no password dialog"; }
     else if (verb == "answer") { if (modal != nullptr) modal->exitModalState(arg.getIntValue()); else out = "no dialog"; }
     else if (verb == "touch") list->touched();
+    else if (verb == "settings") showSettings(arg != "0");
+    else if (verb == "scale") applyUiScale(jlimit(0.5f, 3.0f, arg.getFloatValue()));
+    else if (verb == "video") showVDONinjaView(arg != "0");
+    else if (verb == "soundboard") showSoundboardPanel(arg != "0");
+    else if (verb == "tabwalk") {
+        Component* root = this;
+        if (modal != nullptr) root = modal;
+        else if (mConnectView->isVisible()) root = mConnectView.get();
+        mUiCmdDir.getChildFile(arg + ".txt").replaceWithText(sbTabWalk(*root));
+    }
     else if (verb == "tab") { showConnectPopup(true); mConnectView->showTabForTest(arg.getIntValue()); }
     else if (verb == "size") { if (auto * top = getTopLevelComponent()) top->setSize(arg.upToFirstOccurrenceOf(" ", false, false).getIntValue(), arg.fromFirstOccurrenceOf(" ", false, false).getIntValue()); }
     else if (verb == "leave") { if (processor.isConnectedToServer()) buttonClicked(mConnectButton.get()); }
@@ -3811,16 +3971,14 @@ bool SonobusAudioProcessorEditor::keyPressed (const KeyPress & key)
     mAltReleaseShouldAct = false; // reset alt check
     bool gotone = false;
 
-    // Ctrl+Alt+Shift+P: speak ping and latency. Also handled here, in case the key reaches the window without
-    // going through the command's key mapping.
+    // Speak ping and latency: also here, for when the key reaches the window past the command's key mapping
     if (key == KeyPress('p', ModifierKeys(ModifierKeys::commandModifier | ModifierKeys::altModifier | ModifierKeys::shiftModifier), 0)
         && !processor.getDisableKeyboardShortcuts()) {
         commandManager.invokeDirectly(SonobusCommands::SpeakConnectionStatus, false);
         return true;
     }
 
-    // Only plain T: don't trigger push-to-talk on Ctrl/Alt/Cmd + T, which screen readers
-    // and other software use as their own shortcuts.
+    // Push-to-talk is the plain T key only, never Ctrl / Alt / Cmd + T
     const auto mods = ModifierKeys::getCurrentModifiers();
     const bool plainKey = !(mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown());
 
@@ -3929,6 +4087,7 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
             mOptionsView->setupLocalisation = [this](const String & lang) {  return setupLocalisation(lang);  };
             mOptionsView->saveSettingsIfNeeded = [this]() {  if (saveSettingsIfNeeded) saveSettingsIfNeeded();  };
             mOptionsView->updateKeybindings = [this]() {  updateUseKeybindings();  };
+            mOptionsView->onCloseRequested = [this]() {  showSettings(false);  };
 
             mOptionsView->addComponentListener(this);
             firsttime = true;
@@ -3992,6 +4151,7 @@ void SonobusAudioProcessorEditor::showMonitorDelayView(bool flag)
     if (flag && monDelayCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -4298,14 +4458,6 @@ void SonobusAudioProcessorEditor::parameterChanged (const String& pname, float n
             const ScopedLock sl (clientStateLock);
             clientEvents.add(ClientEvent(ClientEvent::PeerChangedState, ""));
         }
-        triggerAsyncUpdate();
-    }
-    else if (pname == SonobusAudioProcessor::paramInMonitorPan1 
-             || pname == SonobusAudioProcessor::paramInMonitorPan2
-             || pname == SonobusAudioProcessor::paramInMonitorMonoPan
-             ) 
-    {
-        mPanChanged = true;
         triggerAsyncUpdate();
     }
 }
@@ -4638,12 +4790,6 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
             mConnectView->updatePublicGroups();
         }
         else if (ev.type == ClientEvent::PeerJoinEvent) {
-            // A short spoken notice (not a chat message, which was too noisy for screen readers).
-            // Skipped in public groups, where people come and go a lot.
-            if (!currConnectionInfo.groupIsPublic) {
-                SonoAccessibility::announce(ev.user + " " + TRANS("joined"), AccessibilityHandler::AnnouncementPriority::low);
-            }
-
             DBG("Peer " << ev.user << "joined doing full update");
 
             if (ev.user != processor.getHubPeerUsername()) {   // The hub is not a person
@@ -4675,10 +4821,6 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
 
             mPeerContainer->peerLeftGroup(ev.group, ev.user);
 
-            if (!currConnectionInfo.groupIsPublic) {
-                SonoAccessibility::announce(ev.user + " " + TRANS("left"), AccessibilityHandler::AnnouncementPriority::low);
-            }
-
             updatePeerState(true);
             updateState(false);
         }
@@ -4709,15 +4851,16 @@ void SonobusAudioProcessorEditor::handleAsyncUpdate()
 
     // At the hub's own site but its local address does not answer: on a Mac that is almost always the
     // Local Network permission of this app or of the DAW hosting the plugin.
-    if (processor.takeLanBlockedHint() && !mLanHintShown) {
-       #if JUCE_MAC
+    // Told once per run, as a line in the stage's chat.
+   #if JUCE_MAC
+    if (const String hintGroup = processor.getCurrentJoinedGroup(); !mLanHintShown && hintGroup.isNotEmpty() && processor.takeLanBlockedHint()) {
         mLanHintShown = true;
         const String app = JUCEApplicationBase::isStandaloneApp() ? String("SonoBus RP") : String(PluginHostType().getHostDescription());
-        AlertWindow::showMessageBoxAsync(AlertWindow::InfoIcon, TRANS("Your hub is on this network"),
+        mChatView->addNewChatMessage(SBChatEvent(SBChatEvent::SystemType, hintGroup, "", "", "",
             TRANS("The hub is on your local network, but") + " " + app + " " + TRANS("cannot reach it there, so you are connected through the internet (more delay).")
-            + "\n\n" + TRANS("On a Mac: System Settings > Privacy & Security > Local Network > turn on") + " " + app + ", " + TRANS("then restart") + " " + app + ".");
-       #endif
+            + " " + TRANS("On a Mac: System Settings > Privacy & Security > Local Network > turn on") + " " + app + ", " + TRANS("then restart") + " " + app + "."));
     }
+   #endif
 
     // The stage's welcome message opens the chat panel, without a change of the window size.
     if (mWelcomeArrived.compareAndSetBool(false, true))
@@ -4888,6 +5031,7 @@ void SonobusAudioProcessorEditor::showLatencyMatchPrompt(const String & name, fl
     // jlcc
     if (latmatchCalloutBox == nullptr) {
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -4944,6 +5088,7 @@ void SonobusAudioProcessorEditor::showSuggestedGroupPrompt(const String &name, c
 
     if (suggestedGroupCalloutBox == nullptr) {
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = this;
 
@@ -5913,7 +6058,7 @@ void SonobusAudioProcessorEditor::updateLayout()
 
 void SonobusAudioProcessorEditor::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
-    // pop tips are visual only; also speak them for screen reader users
+    // also spoken, for screen readers
     SonoAccessibility::announce(message);
 
     if (!popTip) {
@@ -6452,8 +6597,8 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
             info.addDefaultKeypress ('-', ModifierKeys::commandModifier);
             break;
         case SonobusCommands::ChatToggle:
-            info.setInfo (TRANS("Focus Chat Messages"),
-                          TRANS("Open chat if not visible and focus the message display area"),
+            info.setInfo (TRANS("Show/Hide Chat"),
+                          TRANS("Show or hide chat area"),
                           TRANS("Popup"), 0);
             info.setActive(true);
             if (useKeybindings) {
@@ -6639,9 +6784,9 @@ void SonobusAudioProcessorEditor::getCommandInfo (CommandID cmdID, ApplicationCo
                 info.addDefaultKeypress ('y', ModifierKeys::commandModifier | ModifierKeys::altModifier);
             }
             break;
-        case SonobusCommands::HideChatView:
-            info.setInfo (TRANS("Hide Chat"),
-                          TRANS("Hide the chat panel"),
+        case SonobusCommands::FocusChatMessages:
+            info.setInfo (TRANS("Focus Chat Messages"),
+                          TRANS("Open chat if not visible and focus the list of messages"),
                           TRANS("Popup"), 0);
             info.setActive(true);
             if (useKeybindings) {
@@ -6729,7 +6874,7 @@ void SonobusAudioProcessorEditor::getAllCommands (Array<CommandID>& cmds) {
 
     cmds.add(SonobusCommands::ToggleChatAnnouncements);
     cmds.add(SonobusCommands::FocusChatInput);
-    cmds.add(SonobusCommands::HideChatView);
+    cmds.add(SonobusCommands::FocusChatMessages);
     for (int i = SonobusCommands::ReadChatMessage1; i <= SonobusCommands::ReadChatMessage9; ++i) {
         cmds.add(i);
     }
@@ -6841,6 +6986,11 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
 
             break;
         case SonobusCommands::ChatToggle:
+            showChatPanel(!mChatView->isVisible());
+            resized();
+            if (!mChatView->isVisible()) ScreenReaderAnnouncer::announce(this, TRANS("Chat hidden"), true);
+            break;
+        case SonobusCommands::FocusChatMessages:
             if (mChatView) {
                 if (!mChatView->isVisible()) {
                     showChatPanel(true);
@@ -6856,13 +7006,6 @@ bool SonobusAudioProcessorEditor::perform (const InvocationInfo& info) {
                     resized();
                 }
                 mChatView->setFocusToChat();
-            }
-            break;
-        case SonobusCommands::HideChatView:
-            if (mChatView && mChatView->isVisible()) {
-                showChatPanel(false);
-                resized();
-                ScreenReaderAnnouncer::announce(this, TRANS("Chat hidden"), true);
             }
             break;
         case SonobusCommands::SoundboardToggle:
@@ -7069,8 +7212,8 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             break;
         case MenuViewIndex:
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ChatToggle);
+            retval.addCommandItem (&parent.commandManager, SonobusCommands::FocusChatMessages);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::FocusChatInput);
-            retval.addCommandItem (&parent.commandManager, SonobusCommands::HideChatView);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::SoundboardToggle);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleFullInfoView);
             if (JUCEApplicationBase::isStandaloneApp()) {

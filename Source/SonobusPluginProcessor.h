@@ -361,6 +361,10 @@ public:
     void setLaunchConnectRequested(bool flag) { mLaunchConnectRequested.store(flag); }
     bool isLaunchConnectRequested() const { return mLaunchConnectRequested.load(); }
     void sbLaunchConnectFailed(const char* why);
+    // The stage asked for at launch (-c/-g or a stage link). Until a stage is added to the recents (joined, or picked
+    // by the user), every automatic reconnect goes to this stage, never to the last stage of an earlier session.
+    void setLaunchStage(const AooServerConnectionInfo & info);
+    bool launchConnectFailedAlready() const { return mLaunchFailSeen.load(); }
     static bool launchRaceFixOn();   // SB_LAUNCH_RACE_FIX (default 1): launch connect is never undone by the rejoin chain
     // A user-initiated connect (Connect panel / recents) retries itself a few times when the aoo client refuses
     // connect() because it is still (dis)connecting, e.g. the auto-reconnect loop is mid-flight after a refused join.
@@ -389,7 +393,11 @@ public:
     std::atomic<double> mAutoFirstFailMs { 0.0 };          // first failure of the launch rejoin, 0 = none
     std::atomic<uint32_t> mConnectStartMs { 0 };
     std::atomic<bool> mLaunchConnectRequested { false };
+    AooServerConnectionInfo mLaunchStageInfo;   // guarded by mRecentsLock
+    bool mHasLaunchStage = false;               // guarded by mRecentsLock
+    std::atomic<bool> mLaunchFailSeen { false };   // an attempt at the asked stage has failed
     std::atomic<bool> mLanHintPending { false };
+    std::atomic<bool> mLanHintAfterConnect { false };   // raised only when the public connect succeeds
     bool mLaunchRetryArmed = false;   // Hosted mode = UDP-peer only with the hub (see aoo iclient::set_peer_filter)
     String getHubPeerUsername() const { return mHubPeerUsername; }
     // The address the hub told us to share
@@ -718,7 +726,9 @@ public:
     // network path (hub -> us), so one value + one auto-mode flag applies uniformly to all remote peer sinks. The
     // per-peer setters above delegate here when HostedMix is enabled.
     void setUnifiedReceiveBufferTime(float bufferMs);
-    float getUnifiedReceiveBufferTime() const { return mUnifiedReceiveBufferMs; }
+    float getUnifiedReceiveBufferTime() const;     // on a hub stage: in whole blocks
+    float getReceiveBufferStepMs() const;          // one block of the received streams
+    float sbBlockAlignedMs(float ms) const;
     float getHostedFeedDepthMs() const;
     float sbRowLiveDepthMs(const RemotePeer * remote) const;   // One row's live sink depth (ms), -1 = none
     void setUnifiedReceiveAutoresizeBufferMode(AutoNetBufferMode flag);
@@ -927,6 +937,10 @@ public:
         bool screenShareMode = false;
         bool largeShare = false;
         int pushViewMode = PushAndView;
+        // Outgoing video: resolution 0 = 720p, 1 = 1080p, 2 = 4K; frames per second; bitrate in kbps.
+        int resolution = 0;
+        int frameRate = 30;
+        int videoBitrateKbps = 5000;
         String extraParams;
     };
 
@@ -1136,7 +1150,7 @@ public:
     void setChatFontSizeOffset(int offset) { mChatFontSizeOffset = offset;}
     int getChatFontSizeOffset() const { return mChatFontSizeOffset; }
 
-    // screen reader announcements of incoming chat messages
+    // New chat messages are spoken by a screen reader (saved with the settings; user interface only)
     void setChatAnnounceMessages(bool flag) { mChatAnnounceMessages = flag; }
     bool getChatAnnounceMessages() const { return mChatAnnounceMessages; }
     Array<SBChatEvent, CriticalSection> & getAllChatEvents() { return mAllChatEvents; }
@@ -1464,7 +1478,6 @@ private:
     bool mChangingDefaultAudioCodecChangesAll = false;
     bool mChangingDefaultRecvAudioCodecChangesAll = false;
 
-    RangedAudioParameter * mDefaultAutoNetbufModeParam;
     RangedAudioParameter * mTempoParameter;
 
     int mUseSpecificUdpPort = 0;
@@ -1852,8 +1865,6 @@ private:
     // Design intent: PCM 16-bit (index 8) is the default send format. Trades bandwidth (~1.5 Mbps/peer/dir stereo)
     // for zero codec delay and bit-exact-within-16-bit quality vs Opus 96k/ch (index 4 in stock SonoBus).
     int mDefaultAudioFormatIndex = 8;
-    
-    RangedAudioParameter * mDefaultAudioFormatParam;
 
 
 

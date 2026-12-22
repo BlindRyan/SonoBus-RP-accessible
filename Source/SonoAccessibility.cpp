@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
-// Screen reader (JAWS / NVDA / VoiceOver) helpers for SonoBus.
+// Screen reader helpers for the player.
 
 #include "SonoAccessibility.h"
 #include <iostream>
@@ -104,9 +104,27 @@ KeyListener& spacePressesButton()
     return listener;
 }
 
+// A slider's value box: the slider is already the Tab stop and says its value, and the box itself is reported
+// only as the window around it (the host's window, in a plugin), so Tab steps over it. It still opens with a double-click.
+static bool isSliderValueBox (Component* c)
+{
+    return dynamic_cast<Label*> (c) != nullptr && dynamic_cast<Slider*> (c->getParentComponent()) != nullptr;
+}
+
+// Steps over components marked with noTabStopProperty, over controls of zero size (laid out for another view:
+// they cannot be seen or clicked) and over scroll areas (the controls inside are the stops, scrolled into view
+// as they get focus); a screen reader would only name the window around them.
+static bool isNoTabStop (Component* c)
+{
+    return c != nullptr && (c->getProperties().contains (noTabStopProperty) || c->getWidth() <= 0 || c->getHeight() <= 0
+                            || dynamic_cast<Viewport*> (c) != nullptr || isSliderValueBox (c));
+}
+
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)
 {
     auto* next = KeyboardFocusTraverser::getNextComponent (current);
+    for (int guard = 0; isNoTabStop (next) && guard < 64; ++guard)
+        next = KeyboardFocusTraverser::getNextComponent (next);
     nameLabelEditor (next);
     scrollIntoView (next);
     return next;
@@ -115,9 +133,18 @@ Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current
 Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* current)
 {
     auto* prev = KeyboardFocusTraverser::getPreviousComponent (current);
+    for (int guard = 0; isNoTabStop (prev) && guard < 64; ++guard)
+        prev = KeyboardFocusTraverser::getPreviousComponent (prev);
     nameLabelEditor (prev);
     scrollIntoView (prev);
     return prev;
+}
+
+std::vector<Component*> ScrollingKeyboardFocusTraverser::getAllComponents (Component* parentComponent)
+{
+    auto all = KeyboardFocusTraverser::getAllComponents (parentComponent);
+    all.erase (std::remove_if (all.begin(), all.end(), [] (Component* c) { return isNoTabStop (c); }), all.end());
+    return all;
 }
 
 Component* ScrollingKeyboardFocusTraverser::getDefaultComponent (Component* parentComponent)
@@ -141,9 +168,8 @@ namespace
         {
             scrollIntoView (focused);
 
-            // For testing only: SONO_FOCUS_LOG=1 prints what gets keyboard focus and what a
-            // screen reader would call it.
-            static const bool logFocus = SystemStats::getEnvironmentVariable ("SONO_FOCUS_LOG", {}).isNotEmpty();
+            // Test aid: SB_FOCUS_LOG=1 prints what gets keyboard focus and what a screen reader would call it
+            static const bool logFocus = SystemStats::getEnvironmentVariable ("SB_FOCUS_LOG", {}).isNotEmpty();
             if (logFocus && focused != nullptr)
             {
                 String spoken, role;
@@ -169,7 +195,7 @@ namespace
             }
         }
 
-        JUCE_DECLARE_SINGLETON (FocusScroller, false)   // JUCE 7: no _INLINE variant
+        JUCE_DECLARE_SINGLETON (FocusScroller, false)
     };
 
     JUCE_IMPLEMENT_SINGLETON (FocusScroller)
@@ -266,9 +292,7 @@ void installFocusScroller()
     FocusScroller::getInstance();
 }
 
-// Spoken announcements were switched off in SonoBus in 2021 (commit 682ed6e0, "reverted
-// accessibility announcements because of issues") with the much older JUCE 6.1 of the time.
-// They are all routed through here now, so if they misbehave they can be turned off in one place.
+// One switch for every spoken announcement
 static constexpr bool announcementsEnabled = true;
 
 void announce (const String& message, AccessibilityHandler::AnnouncementPriority priority)
@@ -277,10 +301,8 @@ void announce (const String& message, AccessibilityHandler::AnnouncementPriority
         return;
 
    #if JUCE_WINDOWS
-    // JUCE's postAnnouncement speaks with the separate Windows (SAPI) voice. Send a UI
-    // Automation notification instead, which JAWS, NVDA and Narrator speak in their own
-    // voice. It has to come from an accessible element: use the focused control, or the
-    // app's main window.
+    // A UI Automation notification, which screen readers speak in their own voice. It has to
+    // come from an accessible element: the focused control, or the app's main window.
     if (SonoAccessibilityWindows::isAvailable())
     {
         Component* source = Component::getCurrentlyFocusedComponent();

@@ -2,6 +2,103 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-21
+
+### SonoBus RP 1.4.6 (Mac, Linux, Windows)
+
+- Screen readers: Settings now ends with a Close button you can reach with Tab (read as "Close settings"; Enter or Space closes Settings and puts you back on the Settings button). Thanks to BlindRyan.
+- Screen readers: Tab no longer stops on the small value box under each slider (the slider itself says its value; a double-click still opens the box) or on the main window itself, places a screen reader could only call "the window". Thanks to BlindRyan.
+- Screen readers: the Your Name box is read as "Your Name" when it is empty, and a Soundboard sound left without a name is read by its file name ("Sound with no name, ...") or as "Empty sound, press to choose a file" instead of just "button". Thanks to BlindRyan.
+
+### SonoBus RP Plugins 1.4.6 (Mac AU + VST3, Windows VST3)
+
+- Everything of SonoBus RP 1.4.4, 1.4.5 and 1.4.6 that applies to the plugin, including all their screen reader fixes and the video settings in the video link window (the plugins were at 1.4.3 until now).
+
+## 2026-12-20
+
+### SonoBus RP 1.4.5 (Mac, Linux, Windows)
+
+- Screen readers: the video link window now speaks the line about how much upload your video needs, the line about the video room, and the note on extra parameters it left out, when they change; Tab on the bitrate, extra parameters and Join Video controls also reads them. Thanks to BlindRyan.
+- Screen readers: Tab no longer stops on places a screen reader cannot name (two in every player row, the edge of the video link and other pop-up windows, a hidden window button). Up and Down on a choice box now open its list, so the arrows move through the choices and nothing changes until you press Enter.
+- Fixed: a player started with a stage (from the command line or a join link) that could not connect went on to join the stage it was on last time. It now keeps trying the stage it was asked for, or stays out.
+- Changed: after the player was force-quit or did not start properly, it no longer moves your settings aside and starts on defaults ("Crashed Last Time"). It keeps your settings and starts normally.
+- Fixed: in the Stages list, every stage could show "older" when one stage ran a test build. "Older" now means older than the released hub.
+- Changed: the Stages list pings the stages less when you are not using it: every 30 seconds for 5 minutes after you last clicked, scrolled, sorted or typed in it, then every 2 minutes, and after 30 minutes it pauses ("Ping paused, click Refresh") until you use it again.
+- Privacy: the pings of the Stages list can no longer be tied to one player. Each one carries a new random number and leaves from its own network port, and the stages are pinged in a random order.
+- For developers: the Windows player builds with the current Steinberg ASIO SDK. Thanks to BlindRyan.
+
+## 2026-12-18
+
+### SonoBus RP Hub 1.4.3 (Mac, Linux, Windows)
+
+- Fixed: a security issue in how the hub handles a second login under a player's name. Thanks to mcfnord for reporting it privately.
+
+## 2026-12-16
+
+### SonoBus RP Hub 1.4.2 (Mac, Linux, Windows)
+
+- Fixed: a security issue in how the hub recovers a player's connection. Thanks to mcfnord for reporting it privately.
+
+## 2026-12-16
+
+### SonoBus RP Hub 1.4.1 (Mac, Linux, Windows)
+
+- Fixed: a player could post a chat that appeared to come from another player or from the stage host. The hub now passes on only chats signed with the sender's own name, and the name "Hub" cannot be used to join a stage.
+
+## 2026-12-15
+
+### SonoBus RP Hub 1.4.0 (Mac, Linux, Windows)
+
+Privacy defaults, tightened. Nothing changes in the audio.
+
+- A player's network address stays with the hub. The original SonoBus design shares addresses between players so they can connect directly; with a hub carrying the audio, that is not needed.
+- "Player locations" (city and state of each outside player, shown to the host) is the host's choice and starts switched off. When on, the hub looks the city up at ip-api.com using the player's network address. This update switches it off once; turn it on in Settings if you want it.
+- The hub keeps a player's network address for 30 days after the last visit. Names stay in the Previous players and stage lists, and players you removed stay removed.
+- The hub's log starts a new file every 30 days and keeps one earlier file.
+- A stage that hides its player names keeps them on the hub; they are not sent to the stage directory.
+- The logs zip for support shows tags (addr-1, addr-2, ...) in place of public network addresses.
+
+## 2026-12-10
+
+### SonoBus RP 1.4.4 (Mac, Linux, Windows)
+
+- New: video settings in the video link window. Choose the resolution (720p, 1080p or 4K), the frame rate (30 or 60) and the video bitrate (2.5, 5 or 8 Mbps). The window shows how much upload that needs for each player watching you, and the bitrate you choose is now also the most your video sends to each of them.
+- Changed: the video link window says plainly that opening video joins the stage's video room, where everyone sees everyone, also players who come later. The older Push/View way (a fixed list of players) is still there, under Advanced.
+- Changed: closing the video page no longer asks whether you are sure, and its control bar has its own strip under the pictures instead of lying over them.
+
+## 2026-12-09
+
+### SonoBus RP Hub 1.3.9 for Windows
+
+- The Windows hub is no longer a beta. It is the same hub as 1.3.9 for Mac and Linux.
+- New: run the hub as a Windows service. It starts with Windows (about two minutes after boot, even when nobody is signed in) and comes back by itself after a crash, a restart from its web page, or an update. Set a web page password first, then from an administrator Command Prompt run `sonobus-rp-hub.exe --install-service` (to undo: `--remove-service`). A service hub has no window: manage it on its web page, http://localhost:18080 on that PC.
+- The service runs under its own Windows account, with access only to the hub's own folders.
+- Hubs on Windows beta 9 or beta 10 are offered this update and keep their settings and stages.
+
+### SonoBus RP Hub 1.3.9 (Mac, Linux, Windows beta)
+
+- Fixed: after the hub computer restarted, the hub could take a virtual network (such as ZeroTier or a VPN) for your local network, so players on the same network as the hub were treated as internet players, with more delay. The hub now always uses the real network and finds it even when it starts before the network is up.
+- Fixed (Windows): with the hub running without a window, minimising its command window could break up the audio for everyone. Windows no longer slows the hub down in the background.
+- Fixed: when a player's computer briefly skipped audio, the hub could keep too little of that player's audio in reserve until it ran out, which was heard as a dropout. The hub now refills it within seconds.
+- New: screen reader access in the hub window (JAWS, NVDA, Narrator and VoiceOver): every field, button and setting has a name, and the tables (players, stages, previous players) can be read with the arrow keys. Written by BlindRyan. Thank you!
+- The hub window and web page show which local network the hub uses.
+
+## 2026-12-05
+
+### SonoBus RP 1.4.3 (Mac, Linux, Windows beta)
+
+- New: screen reader access (JAWS, NVDA, Narrator and VoiceOver). Every button, field and knob has a name; the Connect window, Settings, the chat and the update window work from the keyboard; chat shortcuts, and a key that speaks your ping and latency on a stage. Written and tested by BlindRyan. Thank you!
+- Fixed: the level meters on player rows. A mono player showed two thin bars, and setting more outputs made every player's meter thinner. Each meter now shows one normal-width bar per channel that player sends.
+- Fixed: "Your hub is on this network" appeared when a hub restarted or a stage was stopped. It now appears only when the hub really is on your network and SonoBus RP cannot reach it there, as a line in the chat instead of a pop-up.
+- Fixed (Mac): opening SonoBus RP a second time while it was already running showed "Already in a stage" and could stop it from quitting normally. The running window now just comes to the front.
+- Fixed: you could stay unable to hear a player who joined after you until one of you rejoined.
+- Changed: the receive buffer slider moves in whole audio blocks (1.33, 2, 2.67 ms ...), and Manual now runs at exactly the value shown.
+
+### SonoBus RP Plugins 1.4.3 (Mac AU + VST3, Windows VST3 beta)
+
+- Removed old entries from the list of plugin parameters your DAW shows (Default Jitter Buffer Time, Def Auto Net Buffer Mode, Dynamic Resampling, Def Send Format, In Pan). They are not used by SonoBus RP's own controls.
+- The screen reader access and the fixes of SonoBus RP 1.4.3.
+
 ## 2026-12-02
 
 ### SonoBus RP 1.4.2

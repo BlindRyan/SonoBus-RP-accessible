@@ -131,7 +131,8 @@ public:
         none,
         wrong_password,
         permission_denied,
-        access_denied
+        access_denied,
+        name_in_use
     };
 
     static std::string error_to_string(error e);
@@ -160,13 +161,14 @@ public:
     int32_t quit() override;
 
     void sb_wake() { signal(); }   // run loop picks up pending kicks
+    const std::string& sb_hub_local_ip() const { return sb_hub_local_ip_; }   // server thread only
 
     int32_t events_available() override;
 
     int32_t handle_events(aoo_eventhandler fn, void *user) override;
 
     std::shared_ptr<user> get_user(const std::string& name,
-                                   const std::string& pwd, error& e);
+                                   const std::string& pwd, const ip_address& from, error& e);
 
     std::shared_ptr<user> find_user(const std::string& name);
 
@@ -212,6 +214,7 @@ private:
     bool lan_subnet_set_ = false;
     uint32_t lan_subnet_net_ = 0;
     uint32_t lan_subnet_mask_ = 0;
+    std::string sb_hub_local_ip_;   // set by a LAN change after start; empty = what the hub logged in with
     // queues
     lockfree::queue<std::unique_ptr<icommand>> commands_;
     lockfree::queue<std::unique_ptr<ievent>> events_;

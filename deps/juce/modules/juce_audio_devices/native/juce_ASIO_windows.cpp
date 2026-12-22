@@ -32,6 +32,27 @@ namespace juce
 */
 #define JUCE_ASIOCALLBACK __cdecl
 
+/* The ASIO SDK's whole-number type is `long` in older SDKs and ASIOInt32 in newer ones. These are taken from
+   the SDK's own declarations, so this file compiles with both.
+*/
+namespace ASIOTypes
+{
+    template <typename Method>
+    struct FirstPointee;
+
+    template <typename Result, typename Class, typename First, typename... Others>
+    struct FirstPointee<Result (Class::*) (First*, Others...)>   { using type = First; };
+
+    template <typename Function>
+    struct ReturnType;
+
+    template <typename Result, typename... Args>
+    struct ReturnType<Result (JUCE_ASIOCALLBACK*) (Args...)>     { using type = Result; };
+
+    using Int         = FirstPointee<decltype (&IASIO::getLatencies)>::type;
+    using CallbackInt = ReturnType<decltype (ASIOCallbacks::asioMessage)>::type;
+}
+
 //==============================================================================
 namespace ASIODebugging
 {
@@ -736,13 +757,13 @@ private:
     CLSID classId;
     String error;
 
-    long totalNumInputChans = 0, totalNumOutputChans = 0;
+    ASIOTypes::Int totalNumInputChans = 0, totalNumOutputChans = 0;
     StringArray inputChannelNames, outputChannelNames;
 
     Array<double> sampleRates;
     Array<int> bufferSizes;
-    long inputLatency = 0, outputLatency = 0;
-    long minBufferSize = 0, maxBufferSize = 0, preferredBufferSize = 0, bufferGranularity = 0;
+    ASIOTypes::Int inputLatency = 0, outputLatency = 0;
+    ASIOTypes::Int minBufferSize = 0, maxBufferSize = 0, preferredBufferSize = 0, bufferGranularity = 0;
     ASIOClockSource clocks[32] = {};
     int numClockSources = 0;
 
@@ -789,7 +810,7 @@ private:
 
     void reloadChannelNames()
     {
-        long totalInChannels = 0, totalOutChannels = 0;
+        ASIOTypes::Int totalInChannels = 0, totalOutChannels = 0;
 
         if (asioObject != nullptr
              && asioObject->getChannels (&totalInChannels, &totalOutChannels) == ASE_OK)
@@ -831,7 +852,7 @@ private:
         minBufferSize = 0;
         maxBufferSize = 0;
         bufferGranularity = 0;
-        long newPreferredSize = 0;
+        ASIOTypes::Int newPreferredSize = 0;
 
         if (asioObject->getBufferSize (&minBufferSize, &maxBufferSize, &newPreferredSize, &bufferGranularity) == ASE_OK)
         {
@@ -971,7 +992,7 @@ private:
     void updateClockSources()
     {
         zeromem (clocks, sizeof (clocks));
-        long numSources = numElementsInArray (clocks);
+        ASIOTypes::Int numSources = numElementsInArray (clocks);
         asioObject->getClockSources (clocks, &numSources);
         numClockSources = (int) numSources;
 
@@ -1054,7 +1075,7 @@ private:
             JUCE_ASIO_LOG_ERROR ("dummy buffers", err);
         }
 
-        long newInps = 0, newOuts = 0;
+        ASIOTypes::Int newInps = 0, newOuts = 0;
         asioObject->getChannels (&newInps, &newOuts);
 
         if (totalNumInputChans != newInps || totalNumOutputChans != newOuts)
@@ -1378,7 +1399,7 @@ private:
     template <int deviceIndex>
     struct ASIOCallbackFunctions
     {
-        static ASIOTime* JUCE_ASIOCALLBACK bufferSwitchTimeInfoCallback (ASIOTime*, long index, long)
+        static ASIOTime* JUCE_ASIOCALLBACK bufferSwitchTimeInfoCallback (ASIOTime*, ASIOTypes::CallbackInt index, ASIOBool)
         {
             if (auto* d = currentASIODev[deviceIndex])
                 d->callback (index);
@@ -1386,13 +1407,13 @@ private:
             return {};
         }
 
-        static void JUCE_ASIOCALLBACK bufferSwitchCallback (long index, long)
+        static void JUCE_ASIOCALLBACK bufferSwitchCallback (ASIOTypes::CallbackInt index, ASIOBool)
         {
             if (auto* d = currentASIODev[deviceIndex])
                 d->callback (index);
         }
 
-        static long JUCE_ASIOCALLBACK asioMessagesCallback (long selector, long value, void*, double*)
+        static ASIOTypes::CallbackInt JUCE_ASIOCALLBACK asioMessagesCallback (ASIOTypes::CallbackInt selector, ASIOTypes::CallbackInt value, void*, double*)
         {
             if (auto* d = currentASIODev[deviceIndex])
                 return d->asioMessagesCallback (selector, value);

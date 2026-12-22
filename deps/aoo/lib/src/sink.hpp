@@ -200,6 +200,29 @@ public:
     std::atomic<uint64_t> masked_blocks_rx_{0};
     std::atomic<uint64_t> rx_bytes_{0};   // Wire bytes of this stream (data packets), see aoo_opt_rx_bytes
     std::atomic<uint64_t> rx_payload_bytes_{0};   // Audio payload bytes only, see aoo_opt_rx_payload_bytes
+    // Called for a short-form data packet that no stream of this sink owns. When this stream has taken in no
+    // data for 100 ms while such packets keep coming, its format is requested: every 150 ms at first, every
+    // 2 s after twenty requests without an answer. Network thread only.
+    void ask_format_if_stalled(int64_t now_ms){
+        const uint64_t bytes = rx_bytes_.load(std::memory_order_relaxed);
+        if (bytes != ask_bytes_ || now_ms - ask_look_ms_ > 1000){
+            if (bytes != ask_bytes_) ask_count_ = 0;
+            ask_bytes_ = bytes; ask_first_ms_ = now_ms; ask_look_ms_ = now_ms;
+            return;
+        }
+        ask_look_ms_ = now_ms;
+        if (now_ms - ask_first_ms_ < 100) return;
+        if (now_ms - ask_last_ms_ < (ask_count_ < 20 ? 150 : 2000)) return;
+        ask_last_ms_ = now_ms; ++ask_count_;
+        request_format();
+    }
+    uint64_t ask_bytes_ = 0; int64_t ask_first_ms_ = 0, ask_look_ms_ = 0, ask_last_ms_ = 0; int32_t ask_count_ = 0;
+    // Test only (SB_AOO_TEST_DROP_FORMAT=<n>): true for the first n format messages of each stream tag.
+    bool test_drop_format(int32_t salt, int32_t n){
+        if (!test_drop_seen_ || test_drop_salt_ != salt){ test_drop_seen_ = true; test_drop_salt_ = salt; test_drop_count_ = 0; }
+        return test_drop_count_++ < n;
+    }
+    bool test_drop_seen_ = false; int32_t test_drop_salt_ = 0, test_drop_count_ = 0;
 
     int32_t handle_ping(const sink& s, time_tag tt);
 
@@ -376,6 +399,13 @@ private:
     double  lvl_sum_ = 0, lvl_ewma_ = 0, lvl_t_ = -1, drift_trim_ppm_ = 0;
     int32_t lvl_n_ = 0, lvl_dirty_seen_ = 0, lvl_log_ = 0;
     bool    lvl_init_ = false;
+    // Level restore: a sender that skipped blocks (its host dropped audio cycles) leaves the buffer short by that
+    // much for good, and the trim above would need minutes per block. A level whose median over the last seconds
+    // sits a block or more under its band is played back up by a short, small slow-down (network thread).
+    double  lvl_restore_t_ = -1e9;
+    float   lvl_hist_[10] = {};              // the last clean seconds' levels at this target, oldest first
+    int32_t lvl_hist_n_ = 0, lvl_credit_ = 0, lvl_target_seen_ = 0;
+    void    level_restore_tick(double now, bool clean, double sec_lvl, double lo, int32_t target);
     std::atomic<int32_t> cb_blocks_pub_{1};  // blocks one callback uses (audio thread writes when it changes)
     int32_t cb_frames_seen_ = 0;
     void    drift_level_tick(double now, int32_t depth, int32_t target);
@@ -422,6 +452,7 @@ private:
     // A deeper target reached by playing slightly slower for a moment, not by inserting blocks without sound.
     // The network thread sets the frames owed; the audio thread takes off what the slow-down has gained.
     std::atomic<int32_t> adapt_grow_pub_{0};
+    std::atomic<int32_t> adapt_grow_cap_ppm_pub_{0};   // a lower limit of the slow-down for the frames owed now (0 = the glide's own)
     double  adapt_grow_g_ = 0, adapt_grow_acc_ = 0;   // current slow-down and the gained fraction of a frame (audio thread)
     bool    adapt_grow_open_ = false;     // network thread: a glide was asked for and its end is not logged yet
     bool    grow_glide(int32_t blocks);

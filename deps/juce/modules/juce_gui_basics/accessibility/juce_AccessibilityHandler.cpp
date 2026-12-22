@@ -123,8 +123,13 @@ bool AccessibilityHandler::isIgnored() const
 
 static bool isComponentVisibleWithinWindow (const Component& comp)
 {
+    // Both rectangles in the window component's own coordinates: getAreaCoveredBy() is in peer coordinates, which differ
+    // from them under a global scale factor and made controls near the right and bottom edge count as off-screen.
     if (auto* peer = comp.getPeer())
-        return ! peer->getAreaCoveredBy (comp).getIntersection (peer->getComponent().getLocalBounds()).isEmpty();
+    {
+        auto& top = peer->getComponent();
+        return ! top.getLocalArea (&comp, comp.getLocalBounds()).getIntersection (top.getLocalBounds()).isEmpty();
+    }
 
     return false;
 }

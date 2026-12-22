@@ -724,93 +724,6 @@ bool hub_host_is_loopback(const std::string& host) {
     return host == "localhost" || host == "::1" || host.rfind("127.", 0) == 0;
 }
 
-// IPv4 of the interface to advertise on the LAN. Prefers an UP, non-loopback
-// interface whose address falls inside `inLan` (the configured --lan-subnet);
-// otherwise the interface the kernel would route a public address through
-// (UDP connect() sends nothing). Empty when the machine has no usable IPv4.
-template <typename InLan>
-std::string hub_pick_lan_ipv4(InLan inLan, std::string& ifname, bool& matchedSubnet) {
-    ifname.clear();
-    matchedSubnet = false;
-    struct ifaddrs* list = nullptr;
-    if (getifaddrs(&list) == 0) {
-        std::string pick;
-        for (auto* ifa = list; ifa; ifa = ifa->ifa_next) {
-            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
-            if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
-            struct sockaddr_storage ss {};
-            memcpy(&ss, ifa->ifa_addr, sizeof(struct sockaddr_in));
-            if (!inLan(ss)) continue;
-            char buf[INET_ADDRSTRLEN] = {0};
-            inet_ntop(AF_INET, &reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr)->sin_addr, buf, sizeof(buf));
-            pick = buf;
-            ifname = ifa->ifa_name ? ifa->ifa_name : "";
-            matchedSubnet = true;
-            break;
-        }
-        freeifaddrs(list);
-        if (!pick.empty()) return pick;
-    }
-    // No subnet match: the default-route interface.
-    int s = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (s < 0) return {};
-    struct sockaddr_in probe {};
-    probe.sin_family = AF_INET;
-    probe.sin_port = htons(53);
-    inet_pton(AF_INET, "8.8.8.8", &probe.sin_addr);
-    std::string out;
-    if (::connect(s, (struct sockaddr*)&probe, sizeof(probe)) == 0) {
-        struct sockaddr_in me {};
-        socklen_t len = sizeof(me);
-        if (::getsockname(s, (struct sockaddr*)&me, &len) == 0) {
-            char buf[INET_ADDRSTRLEN] = {0};
-            inet_ntop(AF_INET, &me.sin_addr, buf, sizeof(buf));
-            out = buf;
-            ifname = "default route";
-        }
-    }
-    hub_close(s);
-    return out;
-}
-
-// Derive the LAN CIDR from the default-route interface (its address + netmask).
-// Empty when nothing usable is found (everyone is then WAN).
-std::string hub_default_route_cidr(std::string& ifname) {
-    ifname.clear();
-    int s = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (s < 0) return {};
-    struct sockaddr_in probe {};
-    probe.sin_family = AF_INET;
-    probe.sin_port = htons(53);
-    inet_pton(AF_INET, "8.8.8.8", &probe.sin_addr);
-    struct sockaddr_in me {};
-    socklen_t len = sizeof(me);
-    bool ok = (::connect(s, (struct sockaddr*)&probe, sizeof(probe)) == 0)
-           && (::getsockname(s, (struct sockaddr*)&me, &len) == 0);
-    hub_close(s);
-    if (!ok) return {};
-    std::string out;
-    struct ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0) return {};
-    for (auto* ifa = list; ifa; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr || !ifa->ifa_netmask || ifa->ifa_addr->sa_family != AF_INET) continue;
-        if (ifa->ifa_flags & IFF_LOOPBACK) continue;   // Never derive 127.0.0.0/8 from lo0 (a login launch before the network is up)
-        const auto* a = reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
-        if (a->sin_addr.s_addr != me.sin_addr.s_addr) continue;
-        const uint32_t mask = ntohl(reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_netmask)->sin_addr.s_addr);
-        int prefix = 0; for (uint32_t m = mask; m & 0x80000000u; m <<= 1) ++prefix;
-        if (prefix <= 0 || prefix > 30) continue;   // /31, /32 or no mask: not a LAN
-        struct in_addr net {}; net.s_addr = htonl(ntohl(a->sin_addr.s_addr) & mask);
-        char buf[INET_ADDRSTRLEN] = {0};
-        inet_ntop(AF_INET, &net, buf, sizeof(buf));
-        out = std::string(buf) + "/" + std::to_string(prefix);
-        ifname = ifa->ifa_name ? ifa->ifa_name : "";
-        break;
-    }
-    freeifaddrs(list);
-    return out;
-}
-
 // Name and kind of the adapter that carries `ip`, for the start of the log, e.g.
 // Ethernet "Ethernet 2" (Intel I225-V), 1000 Mbit/s. Empty when it cannot be told. Start-up only.
 std::string hub_adapter_text(const std::string& ip) {
@@ -955,7 +868,6 @@ bool hub_stun_public_ipv4(const char* host, int port, int timeoutMs, std::string
 // Only acts when the hub's own client reaches the signaling server over loopback; a script launch
 // that dials the public IP (or an external server) keeps the library's NAT-observed values.
 void SonobusHubServer::resolveAdvertisedAddresses(const std::string& aooServerHost) {
-    mAdvertisedLanHost.clear();
     mAdvertisedPublicHost.clear();
     mAdvertisedPublicPort = 0;
     mPublicUnknown.store(false);
@@ -964,17 +876,13 @@ void SonobusHubServer::resolveAdvertisedAddresses(const std::string& aooServerHo
                   << " — using the server's observed public address and this connection's local address (no override)\n";
         return;
     }
-    std::string ifname;
-    bool matched = false;
-    mAdvertisedLanHost = hub_pick_lan_ipv4(
-        [this](const struct sockaddr_storage& ss) { return addrMatchesLanSubnet(ss); },   // false when no --lan-subnet -> default-route interface
-        ifname, matched);
-    if (mAdvertisedLanHost.empty()) {
+    // The LAN address was chosen by lanRefresh() just before this call.
+    const std::string lanHost = advertisedLanHost();
+    if (lanHost.empty()) {
         std::cerr << "[HUB] WARNING: no IPv4 interface found for the LAN address — same-LAN players will be told 127.0.0.1\n";
     } else {
-        std::cout << "[HUB] Advertised LAN address: " << mAdvertisedLanHost << ":" << mLocalPort
-                  << " (" << ifname << (matched && !mLanSubnetCidr.empty() ? ", in lan subnet " + mLanSubnetCidr : "") << ")\n";
-        if (const std::string adapter = hub_adapter_text(mAdvertisedLanHost); !adapter.empty())
+        std::cout << "[HUB] Advertised LAN address: " << lanHost << ":" << mLocalPort << "\n";
+        if (const std::string adapter = hub_adapter_text(lanHost); !adapter.empty())
             std::cout << "[HUB] Network adapter: " + adapter + (adapter.rfind("Wi-Fi", 0) == 0 ? " - a hub belongs on a network cable" : "") + "\n";
     }
     if (!mPublicAddressHost.empty()) {
@@ -1112,7 +1020,8 @@ bool SonobusHubServer::portCheckViaHelper(std::string& text, int& state, bool& a
     const bool required = tcpOk == 1 && udpServer;
     mPortFailScratch = hub_closed_required_ports(tcpOk == 1, udpServer, mLocalServerPort);
     mPortOptScratch = udpAudio ? std::string() : "UDP " + std::to_string(mLocalPort);
-    const std::string lan = mAdvertisedLanHost.empty() ? std::string("this Mac") : mAdvertisedLanHost;
+    const std::string lanHost = advertisedLanHost();
+    const std::string lan = lanHost.empty() ? std::string("this Mac") : lanHost;
     if (!required) text += "   - open TCP+UDP " + std::to_string(mLocalServerPort) + " in your router, forwarded to " + lan + ", or in your cloud firewall";
     else if (!udpAudio) text += hub_audio_port_blocked_note(mLocalServerPort);
     state = !required ? 2 : udpAudio ? 1 : 4;
@@ -1218,7 +1127,8 @@ bool SonobusHubServer::portCheckViaPlayer(const std::string& user, const std::st
          + "   (verified from " + user + ")";
     mPortFailScratch = hub_closed_required_ports(tcpOk == 1, udpServer, mLocalServerPort);
     mPortOptScratch = udpAudio ? std::string() : "UDP " + std::to_string(mLocalPort);
-    const std::string lan = mAdvertisedLanHost.empty() ? std::string("this machine") : mAdvertisedLanHost;
+    const std::string lanHost = advertisedLanHost();
+    const std::string lan = lanHost.empty() ? std::string("this machine") : lanHost;
     if (!required) text += "   - open TCP+UDP " + std::to_string(mLocalServerPort) + " in your router, forwarded to " + lan + ", or in your cloud firewall";
     state = !required ? 2 : udpAudio ? 1 : 4;
     return required;
@@ -1361,9 +1271,11 @@ void SonobusHubServer::handlePortProbeRequest(const struct sockaddr_storage* src
 // Entry 2: request on the signaling server's UDP port (server_port is forwarded on every working hub; some routers forward only the signaling port, the hub's audio port is reached by hole punching). Called on the server thread.
 extern "C" void aoo_sb_set_fwprobe_req_handler(void (*fn)(const char*, int, const struct sockaddr*, int, int));
 extern "C" void aoo_sb_set_join_gate(int (*fn)(const char*, const char*, int, char*, int));
+extern "C" void aoo_sb_set_same_player(int (*fn)(const char*, const char*));
 extern "C" void aoo_sb_set_stage_max_players(int n);
 extern "C" void aoo_sb_set_stage_max_channels(int n);
 extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp, const char* lanHost, int lanPort);
+extern "C" void aoo_sb_set_hub_lan(const char* cidr, const char* hubLocalIp);
 extern "C" void aoo_sb_kick_user(const char* name);
 
 // The built-in server asks the hub before admitting a new member (stage full, recently removed).
@@ -1376,6 +1288,11 @@ static int hub_join_gate(const char* ip, const char* user, int others, char* why
     std::snprintf(why, (size_t)whylen, "%s", r.c_str());
     return 0;
 }
+// The built-in server asks before a login replaces a live session with the same name.
+static int hub_same_player(const char* a, const char* b) {
+    SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire);
+    return hub && hub->samePlayerAddress(a ? a : "", b ? b : "") ? 1 : 0;
+}
 static std::string hub_default_gateway();
 static std::string hub_plain_ip(std::string ip) {   // "::ffff:1.2.3.4" and "1.2.3.4" are the same player
     if (ip.rfind("::ffff:", 0) == 0) ip = ip.substr(7);
@@ -1386,6 +1303,58 @@ extern "C" void aoo_sb_set_conn_event_handler(void (*fn)(const char*, const char
 static void hub_conn_event_from_server(const char* kind, const char* addr, const char* user, const char* group, const char* detail) {
     SonobusHubServer::connLog(kind, addr ? addr : "", user ? user : "", group ? group : "", detail ? detail : "",
                               std::strcmp(kind, "bad-message") == 0 || std::strcmp(kind, "tcp-connect") == 0);
+    if (SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire))
+        hub->noteServerConnEvent(kind ? kind : "", addr ? addr : "", user ? user : "");
+}
+
+// "1.2.3.4:5678" or "::ffff:1.2.3.4:5678" -> "1.2.3.4"
+static std::string hub_ip_of_endpoint(const std::string& endpoint) {
+    const size_t colon = endpoint.rfind(':');
+    std::string ip = colon == std::string::npos ? endpoint : endpoint.substr(0, colon);
+    if (ip.size() > 1 && ip.front() == '[' && ip.back() == ']') ip = ip.substr(1, ip.size() - 2);
+    return hub_plain_ip(ip);
+}
+
+// Who is joined to the stage, and from which address, as the built-in server saw the connection (TCP, after the
+// login and the stage password). Control path: one map under a leaf lock.
+void SonobusHubServer::noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user) {
+    if (user.empty()) return;
+    std::lock_guard<std::mutex> l(mJoinedMutex);
+    if (kind == "join") { if (mJoinedIp.size() > 4096) mJoinedIp.clear(); mJoinedIp[user] = hub_ip_of_endpoint(addr); }
+    else if (kind == "leave" || kind == "disconnect" || kind == "kicked") mJoinedIp.erase(user);
+}
+
+// A packet that names a player may only stand for that player when the player is joined to the stage and the packet
+// comes from the address the player joined from. The port may differ: routers change it. Empty = allowed.
+std::string SonobusHubServer::namedPacketRefusal(const std::string& user, const std::string& srcIp) {
+    const std::string src = hub_plain_ip(srcIp);
+    std::string joined;
+    {
+        std::lock_guard<std::mutex> l(mJoinedMutex);
+        const auto it = mJoinedIp.find(user);
+        if (it == mJoinedIp.end()) return "names a player who is not joined to the stage";
+        joined = it->second;
+    }
+    if (samePlayerAddress(joined, src)) return {};
+    return "names a player who joined from another address";
+}
+bool SonobusHubServer::samePlayerAddress(const std::string& aIn, const std::string& bIn) {
+    const std::string joined = hub_plain_ip(aIn), src = hub_plain_ip(bIn);
+    if (joined == src) return true;
+    // A player at the hub's own site may reach the connection port through the router while its audio goes straight
+    // over the local network (or the other way round). One address is then the router's (or the site's public one)
+    // and the other is on the hub's local network. Nobody outside the site can send from either. Two different
+    // addresses on the local network are two different computers and do not match.
+    std::string gw, pub;
+    { std::lock_guard<std::mutex> hl(mHairpinMutex); gw = mHairpinGatewayIp; pub = mHairpinPublicIp; }
+    auto viaRouter = [&](const std::string& ip) { return (!gw.empty() && ip == gw) || (!pub.empty() && ip == pub); };
+    auto onLan = [&](const std::string& ip) {
+        struct sockaddr_storage ss {};
+        auto* a = reinterpret_cast<struct sockaddr_in*>(&ss);
+        a->sin_family = AF_INET;
+        return inet_pton(AF_INET, ip.c_str(), &a->sin_addr) == 1 && addrMatchesLanSubnet(ss);
+    };
+    return (viaRouter(joined) && onLan(src)) || (onLan(joined) && viaRouter(src));
 }
 static std::string hubSockaddrInToString(const struct sockaddr_in* a) {   // "192.0.2.11:5678" for the connection log
     char ip[INET_ADDRSTRLEN] = {}; if (a) inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip));
@@ -1584,6 +1553,18 @@ std::string SonobusHubServer::playerAppText(const std::string& version, const st
 static constexpr size_t kHubMaxSessions = 50;
 static constexpr size_t kHubMaxSessionPlayers = 200;
 
+// A player's address is kept for 30 days after the player was last seen, then forgotten. The name stays in the lists.
+static constexpr int kHubForgetAddressDays = 30;
+static int hub_forget_addresses(std::vector<SonobusHubServer::RecentPlayer>& h, int64_t now) {
+    const int64_t cut = now - (int64_t) kHubForgetAddressDays * 24 * 3600 * 1000;
+    int n = 0;
+    for (auto& r : h) {
+        const bool connected = r.lastLeftMs < r.lastJoinMs;
+        if (!connected && !r.ip.empty() && std::max(r.lastJoinMs, r.lastLeftMs) < cut) { r.ip.clear(); ++n; }
+    }
+    return n;
+}
+
 // hub_sessions.json:
 // {"_schema":1,"sessions":[{"group":"g","password":"p","first":ms,"last":ms,"settings":{"key":"text",...},
 //                           "players":[{"user","ip","lan","first","join","left","joins"},...]}, ...]}
@@ -1644,10 +1625,24 @@ void SonobusHubServer::setSessionsFile(const std::string& path) {
     }
     while (mSessions.size() > kHubMaxSessions) mSessions.pop_front();
     std::cout << "[HUB-SESSION] " << mSessions.size() << " recent session(s) loaded from " << path << "\n";
+    if (forgetOldAddressesLocked()) sessionsSaveLocked();
 }
 void SonobusHubServer::setSessionSettingsSnapshot(std::vector<std::pair<std::string, std::string>> kv) {
     std::lock_guard<std::mutex> g(mRecentMutex);
     mSessionSettings = std::move(kv);
+}
+// Addresses of players not seen for 30 days leave the stage lists and the previous players list. Returns true when
+// a stage list changed (the caller saves it); the previous players file is written by its own thread.
+bool SonobusHubServer::forgetOldAddressesLocked() {
+    const int64_t now = hub_now_ms();
+    int stages = 0;
+    for (auto& sdesc : mSessions) stages += hub_forget_addresses(sdesc.players, now);
+    const int previous = hub_forget_addresses(mHistory, now);
+    if (previous > 0) mHistoryDirty.store(true, std::memory_order_relaxed);
+    if (stages + previous > 0)
+        std::cout << "[HUB-SESSION] forgot the address of " << (stages + previous) << " list entr" << (stages + previous == 1 ? "y" : "ies")
+                  << " not seen for " << kHubForgetAddressDays << " days (the names stay)\n";
+    return stages > 0;
 }
 SonobusHubServer::SessionRecord* SonobusHubServer::currentSessionLocked() {
     if (mSessionGroup.empty()) return nullptr;
@@ -2150,22 +2145,20 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     hub_set_nonblock(mSocket);
     hub_udp_setup(mSocket);
 
-    // LAN subnet is derived from the default-route interface unless a --lan-subnet CLI override was given.
-    if (mLanSubnetCidr.empty()) {
-        // At login the hub can start before en0 has an address; the default-route probe then answers via
-        // lo0 and every LAN player gets the WAN hold. Wait up to 30 s for a real (non-loopback)
-        // default-route interface before giving up.
-        std::string ifname;
-        for (int tries = 0; tries < 30; ++tries) {
-            mLanSubnetCidr = hub_default_route_cidr(ifname);
-            if (!mLanSubnetCidr.empty()) break;
-            if (tries == 0) std::cout << "[HUB] LAN subnet: no non-loopback default route yet — waiting for the network (up to 30 s)\n";
+    // The LAN: the physical interface that carries the default route (never a VPN or virtual one), unless
+    // --lan-subnet was given. At login the hub can start before the network is up: wait up to 30 s for a physical
+    // interface, then go on either way. lanWatchThreadMain keeps looking for as long as the hub runs.
+    {
+        { std::lock_guard<std::mutex> l(mLanMutex); mLanKnown = false; mLanLoopbackSignaling = hub_host_is_loopback(aooServerHost); }
+        mLanLive.store(false);
+        lanRefresh("start");
+        auto physical = [this]() { std::lock_guard<std::mutex> l(mLanMutex); return mLan.found; };
+        for (int tries = 0; tries < 30 && !physical(); ++tries) {
+            if (tries == 0) std::cout << "[HUB-LAN] waiting for the network (up to 30 s)\n";
             std::this_thread::sleep_for(std::chrono::seconds(1));
+            lanRefresh("start");
         }
-        if (mLanSubnetCidr.empty())
-            std::cerr << "[HUB] WARNING: could not derive the LAN subnet from the default-route interface — every player is treated as WAN\n";
-        else
-            std::cout << "[HUB] LAN subnet auto-detected: " << mLanSubnetCidr << " (" << ifname << ")\n";
+        mLanStartGen = mLanGen.load();
     }
     // Decide what to advertise BEFORE the
     // signaling server exists (no client can reconnect during the STUN wait).
@@ -2205,15 +2198,15 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
             mSocket = -1;
             return false;
         }
-        if (!mLanSubnetCidr.empty()) {
-            if (mAooServer->set_lan_subnet(mLanSubnetCidr.c_str()) != 1) {
-                std::cerr << "[HUB] WARNING: failed to apply LAN subnet " << mLanSubnetCidr << " — continuing without classification.\n";
+        if (const std::string cidr = [this]() { std::lock_guard<std::mutex> l(mLanMutex); return mLanSubnetCidr; }(); !cidr.empty()) {
+            if (mAooServer->set_lan_subnet(cidr.c_str()) != 1) {
+                std::cerr << "[HUB] WARNING: failed to apply LAN subnet " << cidr << " — continuing without classification.\n";
             }
         }
         // The join check is in place before the first join: players who reconnect at once after a restart
         // must meet the removals and the stage limit too
         g_hubForJoinGate.store(this, std::memory_order_release);
-        aoo_sb_set_join_gate(&hub_join_gate);
+        aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
         aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
         aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
         mServerThread = std::make_unique<std::thread>([this]() {
@@ -2273,8 +2266,8 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         // STUN-derived WAN address (see resolveAdvertisedAddresses)
         mClient->set_self_public_address(mAdvertisedPublicHost.c_str(), mAdvertisedPublicPort);
     }
-    if (!mAdvertisedLanHost.empty())
-        mClient->set_self_local_address(mAdvertisedLanHost.c_str(), mLocalPort);   // Loopback signaling -> LAN address in LOGIN
+    if (const std::string lanHost = advertisedLanHost(); !lanHost.empty())
+        mClient->set_self_local_address(lanHost.c_str(), mLocalPort);   // Loopback signaling -> LAN address in LOGIN
 
 
     mRunning = true;
@@ -2437,30 +2430,12 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     mStatsThread = std::make_unique<std::thread>([this]() { statsWriterThread(); });
     mPortCheckThread = std::make_unique<std::thread>([this]() { portCheckThreadMain(); });   
     if (mRunLocalServer) aoo_sb_set_fwprobe_req_handler(&hub_fwprobe_req_from_server);   // answer other hubs' port checks on server_port
-    {   // the shared-address rule of the join check (SB_HUB_TEST_GATEWAY: test aid, run-scoped)
-        const std::string testGw = hub_tap_str("SB_HUB_TEST_GATEWAY", "");
-        const std::string gw = testGw.empty() ? hub_default_gateway() : testGw;
-        { std::lock_guard<std::mutex> l(mStageMutex); mGatewayIp = gw; }
-        {
-            std::string pub = mAdvertisedPublicHost;
-            struct in_addr pubIp {};
-            char numeric[INET_ADDRSTRLEN] = {};
-            if (!mPublicAddressHost.empty() && hub_resolve_ipv4(mPublicAddressHost, pubIp) && inet_ntop(AF_INET, &pubIp, numeric, sizeof(numeric))) pub = numeric;
-            std::lock_guard<std::mutex> hl(mHairpinMutex);
-            mHairpinGatewayIp = gw;
-            mHairpinPublicIp = pub;
-            // A player at this site asks before it connects (stage ping) and is told the local address: no trip through the router
-            if (mRunLocalServer && !mAdvertisedLanHost.empty()) {
-                aoo_sb_set_lan_hint(gw.c_str(), pub.c_str(), mAdvertisedLanHost.c_str(), mLocalServerPort);
-                std::cout << "[HUB-HAIRPIN] players arriving from " << (gw.empty() ? std::string("-") : gw) << " or " << (pub.empty() ? std::string("-") : pub)
-                          << " are told " << mAdvertisedLanHost << ":" << mLocalServerPort << " before they connect\n";
-            }
-        }
-        std::cout << "[HUB-REMOVED] default gateway " << (gw.empty() ? std::string("not found") : gw) << (testGw.empty() ? "" : " (SB_HUB_TEST_GATEWAY)")
-                  << ": a removal's address is not used for players who arrive from it\n";
-    }
+    refreshGatewayAndHint(true);
+    // From here on a LAN change reaches the connection server and the hints.
+    mLanLive.store(true);
+    mLanWatchThread = std::make_unique<std::thread>([this]() { lanWatchThreadMain(); });
     g_hubForJoinGate.store(this, std::memory_order_release);
-    aoo_sb_set_join_gate(&hub_join_gate);
+    aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
     aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
     aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
     aoo_sb_set_conn_event_handler(&hub_conn_event_from_server);   // Connection log
@@ -2496,9 +2471,11 @@ void SonobusHubServer::stop() {
     if (mAudioThread && mAudioThread->joinable()) mAudioThread->join();
     if (mStatsThread && mStatsThread->joinable()) mStatsThread->join();
     if (mPortCheckThread && mPortCheckThread->joinable()) mPortCheckThread->join();   
+    mLanLive.store(false);
+    if (mLanWatchThread && mLanWatchThread->joinable()) mLanWatchThread->join();
     aoo_sb_set_fwprobe_req_handler(nullptr);
     aoo_sb_set_conn_event_handler(nullptr);
-    aoo_sb_set_join_gate(nullptr);
+    { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); }
     { SonobusHubServer* self = this; g_hubForJoinGate.compare_exchange_strong(self, nullptr); }
     if (mSendThread && mSendThread->joinable()) mSendThread->join();
     // Wake + join the pacer (its wait predicate checks mRunning).
@@ -2542,7 +2519,7 @@ void SonobusHubServer::stop() {
     // From here down runs for a never-started server too.
     // Nothing below the `mRunning = true` line of start() exists in that
     // case (no reader threads, no peers), so this is plain resource release.
-    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) aoo_sb_set_join_gate(nullptr); }   // a failed start set it
+    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); } }   // a failed start set it
     mClient.reset();   // no run thread ever started for it if !wasRunning
 
     if (mAooServer) mAooServer->quit();   // unblocks mAooServer->run() in mServerThread
@@ -2596,7 +2573,7 @@ SonobusHubServer::UiSnapshot SonobusHubServer::snapshotForUI() const {
     s.groupPassword = mGroupPassword;   
     s.publicAddressHost = mPublicAddressHost;
     s.publicAddressPort = mPublicAddressPort;
-    s.advertisedLanHost = mAdvertisedLanHost;        
+    { std::lock_guard<std::mutex> l(mLanMutex); s.advertisedLanHost = mAdvertisedLanHost; s.lanSubnet = mLanShown; }
     s.advertisedPublicHost = mAdvertisedPublicHost;
     s.advertisedPublicPort = mAdvertisedPublicPort;
     s.localUdpPort = mLocalPort;
@@ -3099,18 +3076,162 @@ static int hub_asrc_enabled(){
     return on;
 }
 
+// LAN or WAN for one address: inside --lan-subnet when given, else inside a subnet of any physical interface.
 bool SonobusHubServer::addrMatchesLanSubnet(const struct sockaddr_storage& addr) const {
-    if (mLanSubnetCidr.empty()) return false;
     if (addr.ss_family != AF_INET) return false;
-    auto slash = mLanSubnetCidr.find('/');
-    if (slash == std::string::npos) return false;
-    struct in_addr net {};
-    if (inet_pton(AF_INET, mLanSubnetCidr.substr(0, slash).c_str(), &net) != 1) return false;
-    int prefix = std::atoi(mLanSubnetCidr.substr(slash + 1).c_str());
-    if (prefix <= 0 || prefix > 32) return false;
-    uint32_t mask = (prefix == 32) ? 0xFFFFFFFFu : ~((1u << (32 - prefix)) - 1u);
-    const auto* sin = reinterpret_cast<const struct sockaddr_in*>(&addr);
-    return (ntohl(sin->sin_addr.s_addr) & mask) == (ntohl(net.s_addr) & mask);
+    const uint32_t ip = ntohl(reinterpret_cast<const struct sockaddr_in*>(&addr)->sin_addr.s_addr);
+    std::lock_guard<std::mutex> l(mLanMutex);
+    return hublan::isLanAddr(ip, mLan, mLanOverride ? &mLanOverrideNet : nullptr);
+}
+
+void SonobusHubServer::setLanSubnet(const std::string& cidr) {
+    std::lock_guard<std::mutex> l(mLanMutex);
+    mLanOverride = hublan::parseCidr(cidr, mLanOverrideNet);
+    if (mLanOverride) { mLanOverrideNet.ifname = "--lan-subnet"; mLanSubnetCidr = mLanOverrideNet.cidr(); }
+    else if (!cidr.empty()) std::cerr << "[HUB-LAN] WARNING: --lan-subnet '" << cidr << "' is not a subnet like 192.168.1.0/24; finding the LAN myself\n";
+}
+
+// Look at the machine's interfaces and take the LAN from them. Control path: start(), the watch thread, a join.
+// True when the subnet, the attached subnets or the advertised address changed.
+bool SonobusHubServer::lanRefresh(const char* why) {
+    std::lock_guard<std::mutex> one(mLanRefreshMutex);   // one look at a time, so a change is pushed in order
+    const hublan::Os os = hublan::hostOs();
+    const std::vector<hublan::Iface> ifs = hublan::enumerate();
+    const hublan::Choice c = hublan::choose(ifs, hublan::defaultRouteAddr(), os);
+    mLanLastLookMs.store((int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    std::string host, shown, was, wasHost, also;
+    bool first = false, found = false, forced = false;
+    {
+        std::lock_guard<std::mutex> l(mLanMutex);
+        const hublan::Net* ov = mLanOverride ? &mLanOverrideNet : nullptr;
+        host = mLanLoopbackSignaling ? hublan::advertisedHost(c, ov, ifs, os) : std::string();
+        first = !mLanKnown;
+        // With --lan-subnet only the advertised address can change.
+        if (!first && host == mAdvertisedLanHost && (ov || c == mLan)) { mLan = c; return false; }
+        was = mLanShown; wasHost = mAdvertisedLanHost;
+        mLan = c;
+        mLanPassedOver = hublan::passedOver(ifs, c, os);
+        for (auto& n : mLanPassedOver) also += (also.empty() ? "" : ", ") + n.ifname + " " + hublan::ipText(n.addr);
+        mLanKnown = true;
+        mAdvertisedLanHost = host;
+        if (!ov) mLanSubnetCidr = c.found ? c.primary.cidr() : std::string();
+        mLanShown = shown = hublan::shownText(c, ov);
+        found = c.found; forced = ov != nullptr;
+        mLanSettled.store(forced || c.viaDefaultRoute);
+        mLanGen.fetch_add(1);
+    }
+    std::ostringstream o;
+    o << "[HUB-LAN] " << (first ? "" : "CHANGED: ") << "LAN subnet " << shown;
+    if (!forced && found && !c.viaDefaultRoute) o << " [not the default route]";
+    if (!forced && !found) o << " - no physical network interface, every player is WAN until one appears";
+    o << "; hub LAN address " << (host.empty() ? std::string(mLanLoopbackSignaling ? "none" : "from the connection") : host);
+    if (!also.empty()) o << "; not used (virtual): " << also;
+    if (!first) o << "; was " << (was.empty() ? "unknown" : was) << (wasHost.empty() ? "" : ", " + wasHost);
+    o << " (" << why << ")";
+    std::cout << o.str() << std::endl;
+    if (!first && mLanLive.load()) {
+        lanPush();
+        lanReportPeers();
+    }
+    return true;
+}
+
+// The connection server and the hints take the current LAN. Control path.
+void SonobusHubServer::lanPush() {
+    std::string cidr, host;
+    { std::lock_guard<std::mutex> l(mLanMutex); cidr = mLanSubnetCidr; host = mAdvertisedLanHost; }
+    if (mRunLocalServer) aoo_sb_set_hub_lan(cidr.c_str(), host.c_str());
+    refreshGatewayAndHint(false);
+}
+
+// A connected player keeps the class it joined with. Changing a running player between the LAN and the WAN
+// receive buffer rebuilds its queues, which cuts its audio, so the new class is taken at its next join.
+void SonobusHubServer::lanReportPeers() {
+    std::vector<hublan::PeerClass> peers;
+    {
+        std::shared_lock<std::shared_mutex> lock(mPeerMutex);
+        for (auto& p : mPeers) {
+            if (!p || !p->active || p->addr.ss_family != AF_INET) continue;
+            peers.push_back({ p->userName, ntohl(reinterpret_cast<const struct sockaddr_in*>(&p->addr)->sin_addr.s_addr), p->isLan });
+        }
+    }
+    std::vector<size_t> changed;
+    std::vector<hublan::Net> virt;
+    {
+        std::lock_guard<std::mutex> l(mLanMutex);
+        changed = hublan::classChanges(peers, mLan, mLanOverride ? &mLanOverrideNet : nullptr, hub_loopback_fix());
+        if (mLan.found && !mLanOverride) virt = mLanPassedOver;
+    }
+    for (size_t k : changed)
+        std::cout << "[HUB-LAN] '" << peers[k].name << "' (" << hublan::ipText(peers[k].ip) << ") joined as " << (peers[k].isLan ? "LAN" : "WAN")
+                  << " and is " << (peers[k].isLan ? "WAN" : "LAN") << " now: it keeps its receive buffer until it joins again (no cut in its audio)" << std::endl;
+    // A player that came in over a VPN or tunnel address of this machine stays on that path.
+    for (auto& kv : hublan::viaVirtual(peers, virt))
+        std::cout << "[HUB-LAN] '" << peers[kv.first].name << "' (" << hublan::ipText(peers[kv.first].ip) << ") is connected through "
+                  << virt[kv.second].ifname << " (virtual), not the LAN: it stays on that path until it joins again" << std::endl;
+}
+
+// A join from an address that is not on a known LAN: look once more before it is classified, so a network that
+// came up a moment ago counts. Client event thread, before the peer lock, at most once a second.
+void SonobusHubServer::lanLookBeforeJoin(const void* sockaddr) {
+    if (!sockaddr || ((const struct sockaddr*) sockaddr)->sa_family != AF_INET) return;
+    struct sockaddr_storage ss {};
+    memcpy(&ss, sockaddr, sizeof(struct sockaddr_in));
+    if (addrMatchesLanSubnet(ss) || hub_addr_is_loopback(ss)) return;
+    const int64_t now = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now - mLanLastLookMs.load() < 1000) return;
+    lanRefresh("a player joined");
+}
+
+// For as long as the hub runs: every 2 s until a physical default-route interface is in use (for two minutes
+// at most), every 10 s after that (an address change, a cable moved). Two cheap system calls per look; nothing on the audio path.
+void SonobusHubServer::lanWatchThreadMain() {
+    hub_set_thread_name("hub-lan-watch");
+    if (mLanGen.load() != mLanStartGen) {   // changed while the hub was starting: the values start() used are old
+        std::lock_guard<std::mutex> one(mLanRefreshMutex);
+        lanPush();
+        lanReportPeers();
+    }
+    auto last = std::chrono::steady_clock::now();
+    int quickLooks = 0;   // looks at the 2 s pace since the LAN was last settled
+    while (mRunning.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        const bool quick = !mLanSettled.load() && quickLooks < 60;   // two minutes, then the slow pace either way
+        if (std::chrono::steady_clock::now() - last < std::chrono::seconds(quick ? 2 : 10)) continue;
+        last = std::chrono::steady_clock::now();
+        lanRefresh("network check");
+        quickLooks = mLanSettled.load() ? 0 : std::min(quickLooks + 1, 60);
+    }
+}
+
+// The default gateway and the "you are at the hub's site" hint. At start and after a LAN change.
+void SonobusHubServer::refreshGatewayAndHint(bool atStart) {
+    // the shared-address rule of the join check (SB_HUB_TEST_GATEWAY: test aid, run-scoped)
+    const std::string testGw = hub_tap_str("SB_HUB_TEST_GATEWAY", "");
+    const std::string gw = testGw.empty() ? hub_default_gateway() : testGw;
+    const std::string lanHost = advertisedLanHost();
+    bool gwChanged = false;
+    { std::lock_guard<std::mutex> l(mStageMutex); gwChanged = mGatewayIp != gw; mGatewayIp = gw; }
+    {
+        std::string pub = mAdvertisedPublicHost;
+        struct in_addr pubIp {};
+        char numeric[INET_ADDRSTRLEN] = {};
+        if (!mPublicAddressHost.empty() && hub_resolve_ipv4(mPublicAddressHost, pubIp) && inet_ntop(AF_INET, &pubIp, numeric, sizeof(numeric))) pub = numeric;
+        std::lock_guard<std::mutex> hl(mHairpinMutex);
+        mHairpinGatewayIp = gw;
+        mHairpinPublicIp = pub;
+        // A player at this site asks before it connects (stage ping) and is told the local address: no trip through the router
+        if (mRunLocalServer && (atStart ? !lanHost.empty() : true)) {
+            aoo_sb_set_lan_hint(gw.c_str(), pub.c_str(), lanHost.c_str(), mLocalServerPort);
+            if (!lanHost.empty())
+                std::cout << "[HUB-HAIRPIN] players arriving from " << (gw.empty() ? std::string("-") : gw) << " or " << (pub.empty() ? std::string("-") : pub)
+                          << " are told " << lanHost << ":" << mLocalServerPort << " before they connect\n";
+        }
+    }
+    if (atStart || gwChanged)
+        std::cout << "[HUB-REMOVED] default gateway " << (gw.empty() ? std::string("not found") : gw) << (testGw.empty() ? "" : " (SB_HUB_TEST_GATEWAY)")
+                  << ": a removal's address is not used for players who arrive from it\n";
 }
 
 // Build one peer's connected send socket. Control path only (addPeer, exclusive mPeerMutex held):
@@ -3484,15 +3605,17 @@ HubPeer* SonobusHubServer::addPeer(int32_t peerId, const std::string& userName, 
             peerPort = ntohs(sin6->sin6_port);
         }
     }
-    // Classify LAN vs WAN once, at handshake. The hub machine's own player (loopback) is LAN.
+    // Classify LAN vs WAN once, at handshake, against the networks as they are now (lanLookBeforeJoin).
+    // The hub machine's own player (loopback) is LAN.
     peer->isLan = addrMatchesLanSubnet(peer->addr) || (hub_loopback_fix() && hub_addr_is_loopback(peer->addr));
     connLog("peer-audio", std::string(peerAddrStr) + ":" + std::to_string(peerPort), userName, mGroupName, peer->isLan ? "LAN" : "WAN");   
     recentNoteJoin(userName, peerAddrStr, peer->isLan);   // Recent-players list
     peer->hairpinVia = hairpinViaFor(userName, peerAddrStr);
     if (!peer->hairpinVia.empty()) {
+        peer->hairpinLanHost = advertisedLanHost();
         peer->hairpinHintsLeft.store(2, std::memory_order_relaxed);   // the local address goes to the player unseen, on its next reports
         std::cout << "[HUB-HAIRPIN] '" << userName << "' arrives through the router (" << peer->hairpinVia << "); local address "
-                  << mAdvertisedLanHost << ":" << mLocalServerPort << "\n";
+                  << peer->hairpinLanHost << ":" << mLocalServerPort << "\n";
     }
     std::cout << "[HUB] Peer '" << userName << "' address: " << peerAddrStr << ":" << peerPort
               << (peer->isLan ? " [LAN" : " [WAN")
@@ -4227,7 +4350,7 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
         // The report shows the player is listening on this address: the local-address hint rides on it (a few per join).
         if (!who->hairpinVia.empty() && who->hairpinHintsLeft.load(std::memory_order_relaxed) > 0) {
             who->hairpinHintsLeft.fetch_sub(1, std::memory_order_relaxed);
-            sendLanHint((const struct sockaddr*) srcAddr, (socklen_t) sizeof(struct sockaddr_in));
+            sendLanHint((const struct sockaddr*) srcAddr, (socklen_t) sizeof(struct sockaddr_in), who->hairpinLanHost);
         }
         return;
     }
@@ -4473,6 +4596,19 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
             return;
         }
 
+        // Players show a chat line under its 'from' name, so a player may only sign with a name that is its own:
+        // the name it joined with or the name it is shown under now. "Hub" is the host's name and never a player's.
+        {
+            std::string shown;
+            { std::lock_guard<std::mutex> vl(sender->verLock); shown = sender->shownName; }
+            const bool own = from == sender->userName || (!shown.empty() && from == shown);
+            if (!own || hub_same_name(from, "Hub")) {
+                connLog("chat-refused", hubSockaddrInToString(sa_in), sender->userName, "",
+                        "chat signed '" + from + "', which is not this player's name: not passed on", true);
+                return;
+            }
+        }
+
         int forwarded = 0;
         for (auto& listener : snap) {
             if (!listener || listener->id == sender->id || !listener->active) continue;
@@ -4563,6 +4699,17 @@ void SonobusHubServer::handleSonobusControlMessage(const char* msg, int32_t n,
     //   (a) name in mPeers but addr drifted: just update p->addr
     //   (b) name not in mPeers at all: emergency addPeer (covers AOO PEER_JOIN events that get lost
     //       across rapid hub bounces)
+    if (!listener && isFeedreq && !listenerNameFromMsg.empty()) {
+        // Both heal paths act for the player the packet names, so only that player may use them.
+        char srcIp[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &sa->sin_addr, srcIp, sizeof(srcIp));
+        const std::string why = namedPacketRefusal(listenerNameFromMsg, srcIp);
+        if (!why.empty()) {
+            connLog("udp-refused", std::string(srcIp) + ":" + std::to_string(ntohs(sa->sin_port)), listenerNameFromMsg, "",
+                    "feed request " + why + ": not acted on", true);
+            return;
+        }
+    }
     if (!listener && isFeedreq && !listenerNameFromMsg.empty()) {
         for (auto& p : mPeers) {
             if (p && p->userName == listenerNameFromMsg) {
@@ -6887,7 +7034,7 @@ void SonobusHubServer::statsWriterThread() {
                                 char ip[INET_ADDRSTRLEN] = {};
                                 const auto* sa4 = (const struct sockaddr_in*) &p->addr;
                                 if (p->addr.ss_family == AF_INET) inet_ntop(AF_INET, &sa4->sin_addr, ip, sizeof(ip));
-                                hs.local = p->addr.ss_family == AF_INET && ((ntohl(sa4->sin_addr.s_addr) >> 24) == 127 || mAdvertisedLanHost == ip);
+                                hs.local = p->addr.ss_family == AF_INET && ((ntohl(sa4->sin_addr.s_addr) >> 24) == 127 || advertisedLanHost() == ip);
                                 hostStreams.push_back(std::move(hs));
                             }
                             p->hostPrevPos = order.pos; p->hostPrevPackets = order.packets; p->hostPrevLast = order.last;
@@ -7672,6 +7819,7 @@ void SonobusHubServer::networkRecvThread() {
 // Runs the AOO client (TCP signaling with the AOO server)
 void SonobusHubServer::clientRunThread() {
     std::cout << "[HUB] Client run thread started.\n";
+    int64_t lastForgetMs = 0;
 
     while (mRunning.load()) {
         if (mClient) {
@@ -7688,6 +7836,7 @@ void SonobusHubServer::clientRunThread() {
                                 if (e->result > 0) {
                                     std::cout << "[HUB] Peer joined: '" << e->user << "' in group '" << e->group << "'\n";
                                     int32_t newId = self->mNextPeerId++;
+                                    self->lanLookBeforeJoin(e->address);   // this thread only, never the receive thread
                                     self->addPeer(newId, e->user, e->address);
                                 }
                                 break;
@@ -7736,6 +7885,12 @@ void SonobusHubServer::clientRunThread() {
         if (mIdNotesPending.exchange(false, std::memory_order_acquire)) handlePlayerIdNotes();
         if (mChannelLimitPending.exchange(false, std::memory_order_acquire)
             || mLimitAnnouncePending.load(std::memory_order_acquire)) handleChannelLimit();
+        // Once an hour: addresses of players not seen for 30 days are forgotten (control path, two small files)
+        if (const int64_t nowMs = hub_now_ms(); nowMs - lastForgetMs >= 3600 * 1000) {
+            lastForgetMs = nowMs;
+            std::lock_guard<std::mutex> g(mRecentMutex);
+            if (forgetOldAddressesLocked()) sessionsSaveLocked();
+        }
         // Previous players file: written here, never on the receive path
         if (mHistoryDirty.exchange(false, std::memory_order_relaxed)) { std::lock_guard<std::mutex> g(mRecentMutex); historySaveLocked(); }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -8184,7 +8339,7 @@ void SonobusHubServer::handleChannelLimit() {
 // Empty unless this member's server connection came from the router (the default gateway, or the hub's own public
 // address) while its audio address is another one: a player on this network who used the public address.
 std::string SonobusHubServer::hairpinViaFor(const std::string& user, const std::string& peerIp) {
-    if (!mRunLocalServer || mAdvertisedLanHost.empty() || user == mHubUserName) return {};
+    if (!mRunLocalServer || advertisedLanHost().empty() || user == mHubUserName) return {};
     std::lock_guard<std::mutex> hl(mHairpinMutex);
     const auto it = mJoinIpByUser.find(user);
     if (it == mJoinIpByUser.end() || it->second.empty()) return {};
@@ -8230,12 +8385,13 @@ void SonobusHubServer::sendColorNote(const HubPeer& to, const HubPeer& about) {
     } catch (const osc::Exception&) {}
 }
 
-void SonobusHubServer::sendLanHint(const struct sockaddr* to, socklen_t tolen) {
+// Receive thread: takes no lock; the address was copied into the player at its join.
+void SonobusHubServer::sendLanHint(const struct sockaddr* to, socklen_t tolen, const std::string& lanHost) {
     // Unseen: "/sb/hxlanhost s:host i:port". A current player joins here directly from then on; older ones ignore it.
     char buf[256];
     try {
         osc::OutboundPacketStream m(buf, sizeof(buf));
-        m << osc::BeginMessage(SB_HXMSG_DOMAIN "/hxlanhost") << mAdvertisedLanHost.c_str() << (int32_t) mLocalServerPort << osc::EndMessage;
+        m << osc::BeginMessage(SB_HXMSG_DOMAIN "/hxlanhost") << lanHost.c_str() << (int32_t) mLocalServerPort << osc::EndMessage;
         ::sendto(mSocket, m.Data(), m.Size(), 0, to, tolen);
     } catch (const osc::Exception&) {}
 }
@@ -8455,6 +8611,9 @@ void SonobusHubServer::setRemovedPlayersFile(const std::string& path) {
 
 std::string SonobusHubServer::stageJoinRefusal(const std::string& ipRaw, const std::string& user, int othersInStage) {
     const std::string ip = hub_plain_ip(ipRaw);
+    // "Hub" is the name the host's own messages carry; a player with that name could speak as the host.
+    if (hub_same_name(user, "Hub"))
+        return "The name \"" + user + "\" is kept for the stage host. Please choose another name.";
     // Without a public address a player on the internet could only be told 127.0.0.1. Players on private
     // addresses (the hub's own network) are not affected.
     if (mPublicUnknown.load()) {

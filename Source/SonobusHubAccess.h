@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
-// SonoBus RP Hub — screen reader access (JAWS, NVDA, Narrator, VoiceOver).
+// SonoBus RP Hub: screen reader access.
 //
 // The hub window draws its tables and its status block itself, so a screen reader finds nothing in them. HubRowList
 // is an invisible list laid over such a drawing: Tab stops on it, the arrow keys move through its rows and the screen
@@ -15,7 +15,7 @@
 
 namespace sb_hub_gui {
 
-// Speak through the running screen reader (JAWS directly; NVDA and Narrator through UI Automation).
+// Speak through the running screen reader.
 void hubSay(juce::Component* source, const juce::String& text, bool interrupt = true);
 
 struct HubRowAction {
@@ -59,9 +59,10 @@ private:
 
     juce::Component::SafePointer<juce::Component> mDrawing;
     int mLastCount = -1;
+    bool mShowFocus = false;   // the focus outline: only once the keyboard is in use
 };
 
-// Space presses the focused button (JUCE buttons only take Enter), and Ctrl+Tab / Ctrl+Shift+Tab change tabs.
+// Space presses the focused button, and Ctrl+Tab / Ctrl+Shift+Tab change tabs.
 // Returns true when it used the key.
 bool hubAccessKey(const juce::KeyPress& key, juce::TabbedComponent* tabs, juce::Component* speaker);
 

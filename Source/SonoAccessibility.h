@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
-// Screen reader (JAWS / NVDA / VoiceOver) helpers for SonoBus.
+// Screen reader helpers for the player.
 
 #pragma once
 
@@ -24,6 +24,10 @@ namespace SonoAccessibility
         only react to Enter). Add it with button.addKeyListener (&spacePressesButton()). */
     KeyListener& spacePressesButton();
 
+    /** A component with this property is no Tab stop for ScrollingKeyboardFocusTraverser;
+        a mouse click still gives it the keyboard. */
+    inline const Identifier noTabStopProperty { "sbNoTabStop" };
+
     /** A keyboard focus traverser that scrolls the control about to receive focus into
         view before it is focused. Return one of these from createKeyboardFocusTraverser()
         in any keyboard focus container that holds scrolling content.
@@ -34,6 +38,7 @@ namespace SonoAccessibility
         Component* getNextComponent (Component* current) override;
         Component* getPreviousComponent (Component* current) override;
         Component* getDefaultComponent (Component* parentComponent) override;
+        std::vector<Component*> getAllComponents (Component* parentComponent) override;   // the wrap-around at the end uses it
     };
 
     /** Installs an app-wide listener that scrolls any newly focused control into view
@@ -53,7 +58,7 @@ namespace SonoAccessibility
 
     /** A ListBox that speaks its current item when it gets keyboard focus and when the
         arrow keys move through it ("Jazz Jam, 3 active users, 2 of 5"), and says so when
-        the list is empty. JAWS often stays silent on plain JUCE lists.
+        the list is empty.
         If nothing is selected when it gets focus, the first item is selected (selection
         alone never triggers an action; Enter does).
     */

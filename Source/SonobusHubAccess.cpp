@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
-// SonoBus RP Hub — screen reader access. See SonobusHubAccess.h.
+// SonoBus RP Hub: screen reader access. See SonobusHubAccess.h.
 
 #include "SonobusHubAccess.h"
 #include "ScreenReaderAnnouncer.h"
@@ -57,8 +57,6 @@ void HubRowList::refresh() {
         mLastCount = n;
         updateContent();
         if (getSelectedRow() >= n) selectRow(n - 1, true, true);
-    } else {
-        repaint();
     }
     updateHeading();
 }
@@ -70,13 +68,13 @@ juce::String HubRowList::getNameForRow(int row) {
 }
 
 void HubRowList::selectedRowsChanged(int lastRowSelected) {
-    // Only while moving through the list: JAWS doesn't read a list's selection by itself; NVDA and Narrator do
+    // Only while moving through the list, for a screen reader that does not read a list's selection by itself
     if (hasKeyboardFocus(true) && lastRowSelected >= 0)
         ScreenReaderAnnouncer::announceSelectedItem(getNameForRow(lastRowSelected));
-    repaint();
 }
 
-void HubRowList::focusGained(FocusChangeType) {
+void HubRowList::focusGained(FocusChangeType cause) {
+    mShowFocus = cause == focusChangedByTabKey;   // the outline is for the keyboard, not for a window that just opened
     const int n = getNumRows();
     if (n == 0) {
         hubSay(this, emptyText, false);
@@ -102,6 +100,7 @@ void HubRowList::returnKeyPressed(int row) {
 }
 
 bool HubRowList::keyPressed(const juce::KeyPress& key) {
+    if (!mShowFocus) { mShowFocus = true; repaint(); }
     if (key == juce::KeyPress(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0)
         || (key.getKeyCode() == 0x5d && ! key.getModifiers().isAnyModifierKeyDown() && key.getTextCharacter() == 0)) {   // Shift+F10, Applications key
         offerActions(getSelectedRow());
@@ -130,8 +129,8 @@ void HubRowList::offerActions(int row) {
 }
 
 void HubRowList::paintOverChildren(juce::Graphics& g) {
-    // Sighted helpers see where the keyboard is
-    if (hasKeyboardFocus(true)) {
+    // where the keyboard is
+    if (mShowFocus && hasKeyboardFocus(true)) {
         g.setColour(juce::Colour::fromFloatRGBA(0.5f, 0.9f, 1.0f, 0.8f));
         g.drawRect(getLocalBounds(), 2);
     }

@@ -1337,7 +1337,7 @@ void ChannelGroupsView::resized()
 
 void ChannelGroupsView::showPopTip(const String & message, int timeoutMs, Component * target, int maxwidth)
 {
-    // pop tips are visual only; also speak them for screen reader users
+    // also spoken, for screen readers
     SonoAccessibility::announce(message);
 
     popTip.reset(new BubbleMessageComponent());
@@ -3589,6 +3589,11 @@ void ChannelGroupsView::updatePeerModeChannelViews(int specific)
 
     mMainChannelView->meter->setMeterSource (processor.getRemotePeerRecvMeterSource(mPeerIndex));
     mMainChannelView->meter->setSelectedChannel(0);
+    {   // one standard bar per channel of the player, however wide the meter's source is
+        int recvchans = processor.getRemotePeerRecvChannelCount(mPeerIndex);
+        if (recvchans <= 0 && processor.getRemotePeerInfoOnly(mPeerIndex)) recvchans = 2;
+        mMainChannelView->meter->setFixedNumChannels(jmax(1, recvchans));
+    }
 
     // A pan knob on the player's line for a mono player (its channel) and a stereo player (its pair, with the
     // width knob). A collapsed player with several instruments has a balance knob for its whole mix; expanded,
@@ -4727,6 +4732,7 @@ void ChannelGroupsView::showEffects(int index, bool flag, Component * fromView)
     if (flag && effectsCalloutBox == nullptr) {
         
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
         
@@ -4798,6 +4804,7 @@ void ChannelGroupsView::showMonitorEffects(int index, bool flag, Component * fro
     if (flag && monEffectsCalloutBox == nullptr) {
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
 
@@ -4879,6 +4886,7 @@ void ChannelGroupsView::showInputReverbView(bool flag, Component * fromView)
         }
 
         auto wrap = std::make_unique<Viewport>();
+        wrap->setWantsKeyboardFocus(false);   // the controls inside are the Tab stops, not the scroll area
 
         Component* dw = nullptr; // this->findParentComponentOfClass<DocumentWindow>();
 

@@ -35,6 +35,7 @@
 #include <iostream>
 #include "JuceHeader.h"
 #include "SbDataPaths.h"
+#include "ScreenReaderAnnouncer.h"   // before the plugin client headers below: on Windows and Mac they define Component as a macro
 #if SONOBUSPLUS_BUILD
 bool sbDefaultRouteIsWifi (std::string& name);   // SbNetCheck.cpp
 #endif
@@ -320,22 +321,8 @@ public:
         setupOptions.bufferSize = 256;
 #endif
 
-        File settingsFile = appProperties.getStorageParameters().getDefaultFile();
-        File crashSentinelFile = settingsFile.getSiblingFile("SENTINEL");
-        if (crashSentinelFile.existsAsFile()) {
-            DBG("CRASH SENTINEL STILL EXISTS, moving old settings away!");
-            File oldfile = settingsFile.getSiblingFile(String("POSSIBLY_BAD_") + Time::getCurrentTime().formatted("%Y-%m-%d_%H.%M.%S"));
-            settingsFile.moveFileTo(oldfile);
-            Timer::callAfterDelay (800, []()
-                                   {
-                AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
-                                                  TRANS("Crashed Last Time"),
-                                                  TRANS("Looks like you crashed on launch last time, restoring default settings!"));
-            });
-        }
-        else {
-            crashSentinelFile.create();
-        }
+        // The app never sets the user's settings aside by itself; a marker left by an older version is cleared.
+        appProperties.getStorageParameters().getDefaultFile().getSiblingFile("SENTINEL").deleteFile();
 
         String prefDevname;
 
@@ -367,9 +354,6 @@ public:
             }
         }
 
-        // if we got here, we didn't crash on initialization!
-        crashSentinelFile.deleteFile();
-
         return plugh;
     }
 
@@ -393,22 +377,8 @@ public:
         setupOptions.bufferSize = 256;
 #endif
 
-        File settingsFile = appProperties.getStorageParameters().getDefaultFile();
-        File crashSentinelFile = settingsFile.getSiblingFile("SENTINEL");
-        if (crashSentinelFile.existsAsFile()) {
-            DBG("CRASH SENTINEL STILL EXISTS, moving old settings away!");
-            File oldfile = settingsFile.getSiblingFile(String("POSSIBLY_BAD_") + Time::getCurrentTime().formatted("%Y-%m-%d_%H.%M.%S"));
-            settingsFile.moveFileTo(oldfile);
-            Timer::callAfterDelay (800, []()
-            {
-                AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
-                                                  TRANS("Crashed Last Time"),
-                                                  TRANS("Looks like you crashed on launch last time, restoring default settings!"));
-            });
-        }
-        else {
-            crashSentinelFile.create();
-        }
+        // The app never sets the user's settings aside by itself; a marker left by an older version is cleared.
+        appProperties.getStorageParameters().getDefaultFile().getSiblingFile("SENTINEL").deleteFile();
 
         LookAndFeel::setDefaultLookAndFeel(&sonoLNF);
 
@@ -455,9 +425,6 @@ public:
                 }
             }
         }
-
-        // if we got here, we didn't crash on initialization!
-        crashSentinelFile.deleteFile();
 
         return wind;
     }
@@ -832,9 +799,11 @@ public:
                         if (doInitialConnect) {
                             DBG("CONNECTING INITIAL");
                             sonoproc->setLaunchConnectRequested(true);   // -c/-g owns the launch; auto-reconnect-to-last stands down
+                            sonoproc->setLaunchStage(cmdlineConnInfo);   // retries go to this stage, never to the last one
                             sonoeditor->connectWithInfo(cmdlineConnInfo, false, false);
-                            // Again after the call: the connect panel clears the mark for a user request.
-                            if (SonobusAudioProcessor::launchRaceFixOn()) sonoproc->setLaunchConnectRequested(true);
+                            // Again after the call: the connect panel clears the mark for a user request. Not when the
+                            // attempt has already failed: the mark would then hold back every retry.
+                            if (SonobusAudioProcessor::launchRaceFixOn() && ! sonoproc->launchConnectFailedAlready()) sonoproc->setLaunchConnectRequested(true);
                         } else if (copyInfo) {
                             // only copy info
                             DBG("COPYING INITIAL");
@@ -918,6 +887,7 @@ public:
                 if (doInitialConnect) {
                     DBG("CONNECTING HEADLESS INITIAL");
                     sonoproc->setLaunchConnectRequested(true);   // -c/-g owns the launch; auto-reconnect-to-last stands down
+                    sonoproc->setLaunchStage(cmdlineConnInfo);
                     sonoproc->connectToServer(cmdlineConnInfo.serverHost, cmdlineConnInfo.serverPort, cmdlineConnInfo.userName, cmdlineConnInfo.userPassword);
 
                     // HACK FOR NOW - todo add listener
@@ -1089,6 +1059,9 @@ public:
         DBG("Url handled from another instance: " << url);
         
         if (mainWindow.get() != nullptr && url.trim().isEmpty()) { mainWindow->toFront(true); return; }   // Plain second launch
+        // Only a stage link is handed on. Launch options belong to a fresh start: the running copy keeps its stage.
+        AooServerConnectionInfo linkInfo;
+        if (! sbStageLinkToConnInfo(url.trim().unquoted(), linkInfo)) return;
         if (mainWindow.get() != nullptr) {
             
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
@@ -1187,6 +1160,21 @@ public:
 
         appProperties.saveIfNeeded();
 
+       #if JUCE_MAC
+        // A system message box runs its own event loop. Stopping the app inside it would only close the box and
+        // leave the app running without its message queue, so the box goes first and the quit follows.
+        static int modalEndTries = 0;
+        if (modalEndTries < 20 && sbEndNativeModalSession()) {
+            ++modalEndTries;
+            Timer::callAfterDelay (100, []()
+            {
+                if (auto app = JUCEApplicationBase::getInstance())
+                    app->systemRequestedQuit();
+            });
+            return;
+        }
+        modalEndTries = 0;
+       #endif
         
         if (mainWindow.get() != nullptr) {
             if (auto * editor = mainWindow->getEditor()) {

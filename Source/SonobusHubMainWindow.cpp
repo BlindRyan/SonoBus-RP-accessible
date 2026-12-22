@@ -218,6 +218,7 @@ void StatusHeader::paint(juce::Graphics& g) {
         { "codec", "PCM 16-bit", "" }, { "hub CPU", juce::String(mSnap.hubCpuPct, 1) + "%", "100.0%" },
         { "server", host + (mSnap.aooServerPort > 0 ? ":" + juce::String(mSnap.aooServerPort) : juce::String()), "" },
         { "audio UDP", juce::String(mSnap.localUdpPort), "65535" },
+        { "local network", mSnap.lanSubnet.empty() ? juce::String("not found") : juce::String(mSnap.lanSubnet), "" },
         { "version", juce::String("Hub ") + SONOBUS_HUB_VERSION + "  (build " + juce::String(hubBuildId()) + ", " + juce::String(hubCommitId()) + ")", "" } };   // Date build id
     // The pairs flow onto a second row when the window is narrower than the line (the header keeps room for it)
     auto kvRow = bounds.removeFromTop(24);
@@ -1435,7 +1436,6 @@ StatusPage::StatusPage() {
     linkLabel.setWantsKeyboardFocus(true);   // the link itself is read
     serverTotal.setWantsKeyboardFocus(true);
     for (auto* e : { &groupEditor, &messageEditor, &sessionPwEditor }) e->setHelpText(e->getTooltip());
-    copyLinkButton.onStateChange = nullptr;
     {
         auto prevClick = copyLinkButton.onClick;
         copyLinkButton.onClick = [this, prevClick]() { if (prevClick) prevClick(); hubSay(this, "Stage link copied"); };
@@ -2349,7 +2349,7 @@ struct SettingsPanel::Row : public juce::Component {
         }
         const juce::String tip(juce::CharPointer_UTF8(hub_settings::tipFor(key)));
         tipText = tip;
-        // Screen readers: each control is named after its row; the hover text is its help (JAWS: Insert+F1)
+        // Screen readers: each control is named after its row; the hover text is its help
         if (editor) { editor->setTitle(kind == StagePassword ? "New stage password" : label); editor->setHelpText(tip); }
         if (toggle) { toggle->setTitle(label); toggle->setHelpText(tip); }
         if (combo)  { combo->setTitle(label); combo->setHelpText(tip); }
@@ -3321,7 +3321,7 @@ void HubContent::timerCallback() {
     mSettings.setGenreChoices(juce::String::fromUTF8(hub_settings::stageGenreChoices().c_str()));
     if (mLogFile != juce::File() && ++mLogCheckTicks >= 600) {
         mLogCheckTicks = 0;
-        if (mLogFile.getSize() >= 50 * 1024 * 1024) hub_settings::redirectLogFile(mLogFile.getFullPathName().toStdString());
+        if (const auto lf = mLogFile.getFullPathName().toStdString(); hub_settings::logWantsRotation(lf)) hub_settings::redirectLogFile(lf);
     }
     if (mUpdateCheck) {
         const auto info = mUpdateCheck->info();
