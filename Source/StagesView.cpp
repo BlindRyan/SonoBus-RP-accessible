@@ -601,7 +601,7 @@ private:
 class StagesView::ExpandAllButton : public juce::Button
 {
 public:
-    ExpandAllButton() : juce::Button("ExpandAll") { setWantsKeyboardFocus(false); setShowsOpen(false); }
+    ExpandAllButton() : juce::Button("ExpandAll") { setWantsKeyboardFocus(true); setShowsOpen(false); }
 
     bool showsOpen() const { return open; }
     void setShowsOpen(bool o) {
@@ -922,7 +922,7 @@ StagesView::StagesView()
         int order = 1;
         for (juce::Component * c : { (juce::Component *) &mSearch, (juce::Component *) &mGenre, (juce::Component *) &mCountry,
                                      (juce::Component *) &mKind, (juce::Component *) &mOpenOnly, (juce::Component *) &mHideFull,
-                                     (juce::Component *) &mRefresh, (juce::Component *) &mTree })
+                                     (juce::Component *) &mRefresh, (juce::Component *) mExpandAll.get(), (juce::Component *) &mTree })
             c->setExplicitFocusOrder(order++);
         mBar.setExplicitFocusOrder(order);
     }

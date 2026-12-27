@@ -541,7 +541,19 @@ public:
 
     // An editable label given a title (such as "Your Name") is read by that title, with its text as the value,
     // so it is never unnamed when empty
-    String getTitle() const override  { return label.isEditable() && label.getTitle().isNotEmpty() ? label.getTitle() : label.getText(); }
+    // (the box of an editable ComboBox takes the ComboBox's title: the box is made anew whenever the look changes)
+    String getTitle() const override
+    {
+        if (label.isEditable())
+        {
+            if (label.getTitle().isNotEmpty())
+                return label.getTitle();
+            if (auto* combo = dynamic_cast<ComboBox*> (label.getParentComponent()))
+                if (combo->getTitle().isNotEmpty())
+                    return combo->getTitle();
+        }
+        return label.getText();
+    }
     String getHelp() const override   { return label.getTooltip(); }
 
     AccessibleState getCurrentState() const override

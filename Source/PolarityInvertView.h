@@ -33,6 +33,7 @@ public:
         enableButton.setVisible(true);
         enableButton.addListener(this);
         titleLabel.setText(TRANS("Polarity Invert"), dontSendNotification);
+        enableButton.setTitle(TRANS("Polarity Invert"));   // it was read by its internal name, "enable"
 
         dragButton.setVisible(showDragIcon);
 

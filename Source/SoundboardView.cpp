@@ -392,9 +392,36 @@ void SoundboardView::updateMiscState()
 }
 
 
+// The three dots of a sound are painted on its button and only take the mouse. This is the same thing for the
+// keyboard and screen readers: a Tab stop over the dots that opens the sound's options.
+class SoundOptionsButton : public Button
+{
+public:
+    SoundOptionsButton() : Button("soundoptions") { setInterceptsMouseClicks(false, false); }
+
+    void paintButton(Graphics& g, bool, bool) override
+    {
+        if (! hasKeyboardFocus(false)) return;
+        g.setColour(Colour(0xff4fd1c5));
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 4.0f, 2.0f);
+    }
+    void focusGained(FocusChangeType c) override { Button::focusGained(c); repaint(); }
+    void focusLost(FocusChangeType c) override { Button::focusLost(c); repaint(); }
+};
+
+void SoundboardView::updateSoundOptionNames()
+{
+    for (size_t i = 0; i < mSoundOptionButtons.size() && i < mSoundButtons.size(); ++i) {
+        const String name = mSoundButtons[i]->getButtonText().trim();
+        mSoundOptionButtons[i]->setTitle(name.isNotEmpty() ? TRANS("Options for") + " " + name
+                                                           : TRANS("Options for sound") + " " + String((int) i + 1));
+    }
+}
+
 void SoundboardView::rebuildButtons()
 {
     buttonBox.items.clear();
+    mSoundOptionButtons.clear();
     mSoundButtons.clear();
     buttonContainer.removeAllChildren();
 
@@ -425,8 +452,14 @@ void SoundboardView::rebuildButtons()
         buttonBox.items.add(FlexItem(MENU_BUTTON_WIDTH, TITLE_HEIGHT, *playbackButton).withMargin(0).withFlex(0));
         buttonBox.items.add(FlexItem(BUTTON_SPACING_MARGIN, BUTTON_SPACING_MARGIN).withMargin(0));
 
+        auto optionsButton = std::make_unique<SoundOptionsButton>();
+        optionsButton->onClick = [this, &sample, buttonAddress]() { clickedEditSoundSample(*buttonAddress, sample); };
+        buttonContainer.addAndMakeVisible(optionsButton.get());
+        mSoundOptionButtons.emplace_back(std::move(optionsButton));
+
         mSoundButtons.emplace_back(std::move(playbackButton));
     }
+    updateSoundOptionNames();
 
     mAddSampleButton = std::make_unique<SonoDrawableButton>(
             "addSample",
@@ -873,6 +906,7 @@ void SoundboardView::clickedEditSoundSample(Component& button, SoundSample& samp
 
             if (auto * pbutton = dynamic_cast<SonoPlaybackProgressButton*>(&button)) {
                 updateButton(pbutton, sample);
+                updateSoundOptionNames();
             } else {
                 rebuildButtons();
             }
@@ -977,6 +1011,10 @@ void SoundboardView::resized()
 
     mainBox.performLayout(getLocalBounds().reduced(2));
     buttonBox.performLayout(buttonContainer.getLocalBounds().reduced(2,0));
+    for (size_t i = 0; i < mSoundOptionButtons.size() && i < mSoundButtons.size(); ++i) {
+        const auto b = mSoundButtons[i]->getBounds();
+        mSoundOptionButtons[i]->setBounds(b.withLeft(b.getRight() - b.getHeight()));   // over the painted dots
+    }
     updateBoardSelectorTooltip();
 }
 

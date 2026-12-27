@@ -4,6 +4,7 @@
 
 
 #include "SampleEditView.h"
+#include "ScreenReaderAnnouncer.h"
 #include "SbTextFit.h"
 
 #include <utility>
@@ -217,6 +218,7 @@ void SampleEditView::createVolumeInputs()
     mVolumeSlider->setDoubleClickReturnValue(true, 1.0);
     mVolumeSlider->setTextBoxIsEditable(true);
     mVolumeSlider->setScrollWheelEnabled(false);
+    mVolumeSlider->setWantsKeyboardFocus(true);
     mVolumeSlider->setMouseDragSensitivity(256);
     mVolumeSlider->setTextBoxStyle(Slider::TextBoxRight, false, 60, 32);
     mVolumeSlider->valueFromTextFunction = [](const String& s) -> float { return Decibels::decibelsToGain(s.getFloatValue()); };
@@ -246,7 +248,7 @@ void SampleEditView::createLoopButton()
     for (const auto& l : labels) playbackCaptions.add(l);
 
     mLoopButton = std::make_unique<SonoMultiStateDrawableButton>("loop", std::move(loopImages), std::move(labels));
-    mLoopButton->setTitle(TRANS("Loop"));
+    mLoopButton->setSpokenName(TRANS("Loop"));
     mLoopButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mLoopButton->setState(initialEndPlaybackBehaviour);
     mLoopButton->onStateChange = [this]() {
@@ -267,7 +269,7 @@ void SampleEditView::createReplayBehaviourButton()
     auto labels = std::vector<String>{TRANS("Replay"), TRANS("Continue")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mReplayBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("replayBehaviour", std::move(buttonImages), std::move(labels));
-    mReplayBehaviourButton->setTitle(TRANS("When pressed again while playing"));
+    mReplayBehaviourButton->setSpokenName(TRANS("When pressed again while playing"));
     mReplayBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mReplayBehaviourButton->setState(initialReplayBehaviour);
     mReplayBehaviourButton->onStateChange = [this]() {
@@ -289,7 +291,7 @@ void SampleEditView::createPlaybackBehaviourButton()
     auto labels = std::vector<String>{TRANS("Simultaneous"), TRANS("Back to Back"), TRANS("Background")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mPlaybackBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("playbackBehaviour", std::move(imgs), std::move(labels));
-    mPlaybackBehaviourButton->setTitle(TRANS("Playback behaviour"));
+    mPlaybackBehaviourButton->setSpokenName(TRANS("Playback behaviour"));
     mPlaybackBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mPlaybackBehaviourButton->setState(initialPlaybackBehaviour);
     mPlaybackBehaviourButton->onStateChange = [this]() {
@@ -311,7 +313,7 @@ void SampleEditView::createButtonBehaviourButton()
     auto labels = std::vector<String>{TRANS("Toggle"), TRANS("Hold"), TRANS("1-shot")};
     for (const auto& l : labels) playbackCaptions.add(l);
     mButtonBehaviourButton = std::make_unique<SonoMultiStateDrawableButton>("buttonBehaviour", std::move(imgs), std::move(labels));
-    mButtonBehaviourButton->setTitle(TRANS("Button behaviour"));
+    mButtonBehaviourButton->setSpokenName(TRANS("Button behaviour"));
     mButtonBehaviourButton->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.3));
     mButtonBehaviourButton->setState(initialButtonBehaviour);
     mButtonBehaviourButton->onStateChange = [this]() {
@@ -337,13 +339,17 @@ void SampleEditView::createHotkeyInput()
     mHotkeyButton->onClick = [this]() {
         if (mHotkeyButton->getToggleState()) {
             mHotkeyButton->setButtonText(TRANS("Press a key..."));
+            mHotkeyButton->setTitle(TRANS("Hotkey") + ": " + mHotkeyButton->getButtonText());
+            ScreenReaderAnnouncer::announce(this, TRANS("Press a key"), false);
         }
     };
+    mHotkeyButton->setTitle(TRANS("Hotkey") + ": " + buttonText);
     addAndMakeVisible(mHotkeyButton.get());
 
     mRemoveHotkeyButton = std::make_unique<SonoTextButton>(TRANS("Remove hotkey"));
     mRemoveHotkeyButton->onClick = [this]() {
         mHotkeyButton->setButtonText(TRANS("Click to change..."));
+        mHotkeyButton->setTitle(TRANS("Hotkey") + ": " + mHotkeyButton->getButtonText());
         mHotkeyButton->setToggleState(false, dontSendNotification);
         hotkeyCode = -1;
         submitDialog(false);
@@ -378,6 +384,13 @@ std::unique_ptr<SonoDrawableButton> SampleEditView::createColourButton(const int
     return colourButton;
 }
 
+// The colours in the order of BUTTON_COLOURS, for screen readers
+static String colourName(int index)
+{
+    static const char * const names[] = { "Default grey", "Red", "Orange", "Yellow", "Yellow green", "Green", "Cyan", "Blue", "Purple", "Pink", "White" };
+    return index >= 0 && index < (int) numElementsInArray(names) ? TRANS(names[index]) : TRANS("Colour") + " " + String(index + 1);
+}
+
 void SampleEditView::updateColourButtonCheckmark()
 {
     std::unique_ptr<Drawable> checkImage(Drawable::createFromImageData(BinaryData::checkmark_svg, BinaryData::checkmark_svgSize));
@@ -397,6 +410,7 @@ void SampleEditView::updateColourButtonCheckmark()
             std::unique_ptr<Drawable> emptyImage = std::make_unique<DrawableRectangle>();
             colourButton->setImages(emptyImage.get());
         }
+        colourButton->setTitle(colourName(i) + (i == selectedIndex ? ", " + TRANS("selected") : String()));
     }
 }
 
@@ -550,6 +564,8 @@ bool SampleEditView::keyPressed(const KeyPress& keyPress)
 
     auto keyPressWithoutModifier = juce::KeyPress(keyPress.getKeyCode());
     mHotkeyButton->setButtonText(keyPressWithoutModifier.getTextDescriptionWithIcons());
+    mHotkeyButton->setTitle(TRANS("Hotkey") + ": " + keyPressWithoutModifier.getTextDescription());
+    ScreenReaderAnnouncer::announce(this, mHotkeyButton->getTitle(), false);
     mHotkeyButton->setToggleState(false, dontSendNotification);
     hotkeyCode = keyPress.getKeyCode();
     submitDialog(false);

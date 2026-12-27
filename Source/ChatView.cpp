@@ -283,7 +283,7 @@ ChatView::ChatView(SonobusAudioProcessor& proc, AooServerConnectionInfo & connec
         
     mChatTabMenuButton = std::make_unique<SonoDrawableButton>("menu", DrawableButton::ButtonStyle::ImageFitted);
     //std::unique_ptr<Drawable> dotsimg(Drawable::createFromImageData(BinaryData::dots_svg, BinaryData::dots_svgSize));
-    mChatTabMenuButton->setTitle(TRANS("Chat Menu"));
+    mChatTabMenuButton->setTitle(TRANS("Private Chat Menu"));
     mChatTabMenuButton->setImages(dotsimg.get());
     mChatTabMenuButton->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
     mChatTabMenuButton->onClick = [this]() {

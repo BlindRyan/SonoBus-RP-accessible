@@ -3190,6 +3190,57 @@ void ChannelGroupsView::updateCutTooltips()
     }
 }
 
+// Every strip has the same controls (Level, Pan, MUTE ...), so each is named with whose strip it is: "Level, Bob".
+// The output buttons also say where they go now.
+void ChannelGroupsView::updateStripNames()
+{
+    auto put = [] (Component * c, const String & what, const String & who, const String & now = {}) {
+        if (c == nullptr) return;
+        String t = what;
+        if (who.isNotEmpty()) t << ", " << who;
+        if (now.isNotEmpty()) t << ": " << now;
+        if (c->getTitle() != t) c->setTitle(t);
+    };
+    auto name = [&] (ChannelGroupView * v, const String & who) {
+        if (v == nullptr) return;
+        put(v->levelSlider.get(), TRANS("Level"), who);
+        put(v->monitorSlider.get(), TRANS("Monitor level"), who);
+        put(v->panSlider.get(), v->panMode == ChannelGroupView::PanBalance ? TRANS("Balance") : TRANS("Pan"), who);
+        put(v->widthSlider.get(), TRANS("Width"), who);
+        put(v->muteButton.get(), TRANS("Mute"), who);
+        put(v->soloButton.get(), TRANS("Solo"), who);
+        put(v->fxButton.get(), mPeerMode ? TRANS("Effects") : TRANS("Input Effects"), who);
+        put(v->monfxButton.get(), mPeerMode ? TRANS("Monitoring Effects") : TRANS("Input Monitoring Effects"), who);
+        const String to = v->destButton != nullptr ? v->destButton->getButtonText().replace(String::fromUTF8("\xe2\x80\xba"), ",") : String();
+        put(v->destButton.get(), mPeerMode ? TRANS("Output Destination") : TRANS("Monitor Destination"), who, to);
+    };
+
+    const String player = mPeerMode && mMainChannelView ? mMainChannelView->nameLabel->getText() : String();
+    if (mPeerMode) {
+        name(mMainChannelView.get(), player);
+        if (mMainChannelView) put(mMainChannelView->linkButton.get(), TRANS("Channel Layout"), player);
+    }
+    for (auto * v : mChannelViews) {
+        if (v == nullptr) continue;
+        String who = v->nameLabel->getText().trim();
+        if (mPeerMode) {
+            // a player's own channels: "Bass, Bob", or "channel 2, Bob" when the player gave it no name
+            if (who.isEmpty()) who = TRANS("channel") + " " + v->linkButton->getButtonText();
+            if (player.isNotEmpty()) who << ", " << player;
+        }
+        else {
+            const String source = v->linkButton->getButtonText().replace(String::fromUTF8("\xe2\x80\xba"), ",");
+            if (who.isEmpty()) who = TRANS("input") + " " + source;
+            put(v->linkButton.get(), TRANS("Input Source"), {}, source);
+            put(v->nameLabel.get(), TRANS("Input group name"), {});
+        }
+        name(v, who);
+    }
+    name(mMetChannelView.get(), TRANS("Metronome"));
+    name(mFileChannelView.get(), TRANS("File Playback"));
+    name(mSoundboardChannelView.get(), TRANS("Soundboard"));
+}
+
 void ChannelGroupsView::updateChannelViews(int specific)
 {
     if (mPeerMode) {
@@ -3207,6 +3258,7 @@ void ChannelGroupsView::updateChannelViews(int specific)
         mInReverbButton->setVisible(true);
         mMonDelayButton->setVisible(true);
     }
+    updateStripNames();
 }
 
 

@@ -63,6 +63,7 @@ public:
 
     /** Moves keyboard focus into the list, on the current item. */
     void focusList();
+    void nameListAfter(Component * opener);   // screen readers: what the list is for
     int getCurrentRow() const { return currentIndex; }
     
     //==============================================================================

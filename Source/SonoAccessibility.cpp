@@ -23,6 +23,14 @@ void scrollIntoView (Component* comp)
     if (comp == nullptr)
         return;
 
+    // A control in a section that is folded shut (the effects windows): open the section, or the screen reader is
+    // told only about the empty space around it.
+    if (auto* sections = comp->findParentComponentOfClass<ConcertinaPanel>())
+        for (int i = 0; i < sections->getNumPanels(); ++i)
+            if (auto* panel = sections->getPanel (i); panel != nullptr && panel->isParentOf (comp)
+                && panel->getLocalArea (comp, comp->getLocalBounds()).getBottom() > panel->getHeight())
+                sections->expandPanelFully (panel, false);
+
     for (auto* viewport = comp->findParentComponentOfClass<Viewport>();
          viewport != nullptr;
          viewport = viewport->findParentComponentOfClass<Viewport>())
@@ -120,8 +128,35 @@ static bool isNoTabStop (Component* c)
                             || dynamic_cast<Viewport*> (c) != nullptr || isSliderValueBox (c));
 }
 
+// Tab stays inside an open pop-up (the controls of the window behind it do nothing until it is closed): the next
+// or previous stop in the pop-up, round from the last to the first. nullptr when current is not in a pop-up.
+static Component* nextInPopup (Component* current, int step)
+{
+    auto* box = current != nullptr ? current->findParentComponentOfClass<CallOutBox>() : nullptr;
+    if (box == nullptr)
+        return nullptr;
+
+    auto stops = KeyboardFocusTraverser().getAllComponents (box);
+    stops.erase (std::remove_if (stops.begin(), stops.end(), [] (Component* c) { return isNoTabStop (c); }), stops.end());
+    if (stops.empty())
+        return nullptr;
+
+    const auto it = std::find (stops.begin(), stops.end(), current);
+    const int n = (int) stops.size();
+    if (it == stops.end())
+        return step > 0 ? stops.front() : stops.back();
+    return stops[(size_t) (((int) (it - stops.begin()) + step + n) % n)];
+}
+
 Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current)
 {
+    if (auto* inPopup = nextInPopup (current, 1))
+    {
+        nameLabelEditor (inPopup);
+        scrollIntoView (inPopup);
+        return inPopup;
+    }
+
     auto* next = KeyboardFocusTraverser::getNextComponent (current);
     for (int guard = 0; isNoTabStop (next) && guard < 64; ++guard)
         next = KeyboardFocusTraverser::getNextComponent (next);
@@ -132,6 +167,13 @@ Component* ScrollingKeyboardFocusTraverser::getNextComponent (Component* current
 
 Component* ScrollingKeyboardFocusTraverser::getPreviousComponent (Component* current)
 {
+    if (auto* inPopup = nextInPopup (current, -1))
+    {
+        nameLabelEditor (inPopup);
+        scrollIntoView (inPopup);
+        return inPopup;
+    }
+
     auto* prev = KeyboardFocusTraverser::getPreviousComponent (current);
     for (int guard = 0; isNoTabStop (prev) && guard < 64; ++guard)
         prev = KeyboardFocusTraverser::getPreviousComponent (prev);

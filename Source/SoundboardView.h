@@ -187,6 +187,8 @@ private:
      * All the buttons that can play a sound.
      */
     std::vector<std::unique_ptr<SonoPlaybackProgressButton>> mSoundButtons;
+    std::vector<std::unique_ptr<Button>> mSoundOptionButtons;   // keyboard way to each sound's options (its three dots)
+    void updateSoundOptionNames();
 
     /**
      * Button that adds a new sample to the current soundboard.

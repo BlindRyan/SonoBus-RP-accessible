@@ -540,6 +540,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     mInMixerButton->setTooltip(TRANS("This button shows/hides the Input Mixer where you can organize your audio input levels, panning, and effects before your signal is sent out. You can also control how you monitor yourself."));
 
     mInMuteButton = std::make_unique<TextButton>("mute");
+    mInMuteButton->setTitle(TRANS("Mute, your input"));
     mInMuteButton->setButtonText(TRANS("MUTE"));
     mInMuteButton->setLookAndFeel(&smallLNF);
     mInMuteButton->addListener(this);
@@ -549,6 +550,7 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
     mInMonMuteAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.getValueTreeState(), SonobusAudioProcessor::paramMainInMute, *mInMuteButton);
 
     mInSoloButton = std::make_unique<TextButton>("solo");
+    mInSoloButton->setTitle(TRANS("Solo, your input"));
     mInSoloButton->setButtonText(TRANS("SOLO"));
     mInSoloButton->setLookAndFeel(&smallLNF);
     mInSoloButton->addListener(this);

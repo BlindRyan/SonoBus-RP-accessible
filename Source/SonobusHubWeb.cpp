@@ -291,7 +291,7 @@ static std::string httpResponse(int code, const char* text, const std::string& t
     return o.str();
 }
 
-static const char* kPage = R"HTML(<!doctype html><html><head><meta charset="utf-8"><title>SonoBus RP Hub</title>
+static const char* kPage = R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SonoBus RP Hub</title>
 <link rel="icon" type="image/png" href="icon.png">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -351,7 +351,7 @@ tr:last-child td{border-bottom:0}
 iframe.log{width:100%;height:70vh;border:0;background:#0e0e0e;border-radius:6px}
 
 button.kick{padding:1px 6px;font-size:12px;background:#3a2020;border-color:#5a2a2a}button.kick:hover{background:#6a2a2a}
-button.slink{padding:2px 8px;font-size:12px;margin-right:6px}button.srm{padding:1px 7px;font-size:12px;background:#3a2020;border-color:#5a2a2a}button.srm:hover{background:#6a2a2a}#stable tbody tr[data-g]{cursor:pointer}#stable tbody tr[data-g]:hover td{background:#1b1b1b}#stable tbody tr.sel td{background:var(--teal2)}
+button.sopen{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left}button.slink{padding:2px 8px;font-size:12px;margin-right:6px}button.srm{padding:1px 7px;font-size:12px;background:#3a2020;border-color:#5a2a2a}button.srm:hover{background:#6a2a2a}#stable tbody tr[data-g]{cursor:pointer}#stable tbody tr[data-g]:hover td{background:#1b1b1b}#stable tbody tr.sel td{background:var(--teal2)}
 td.pl{white-space:normal;word-break:break-word;color:var(--dim)}
 #pvtable{width:auto}td.rmst{color:#e3c141}.aka{display:block;font-size:11.5px;color:var(--dim)}button.pvx:disabled{opacity:.35;cursor:not-allowed}td.ver{white-space:normal;line-height:1.2}td.ver .vh{display:block;font-size:11.5px;color:var(--dim)}
 .ovl{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:20}
@@ -493,10 +493,12 @@ const NUMC=new Set([3,5,6,7,8,9,10,11,12,13,14]);
 let sort={c:-1,d:1};try{const s=JSON.parse(localStorage.getItem('sbhub.sort2')||'null');if(s&&typeof s.c==='number'&&(s.d===1||s.d===-1))sort=s;}catch(e){}
 const rowKeys=new Map();
 const ths=[...document.querySelectorAll('#ptable thead th:not(.nosort)')];
-ths.forEach((th,i)=>{th.dataset.label=th.textContent;th.onclick=()=>{if(sort.c!==i)sort={c:i,d:1};else if(sort.d===1)sort={c:i,d:-1};else sort={c:-1,d:1};try{localStorage.setItem('sbhub.sort2',JSON.stringify(sort));}catch(e){}drawSortMarks();applySort();};});
+ths.forEach((th,i)=>{th.dataset.label=th.textContent;th.onclick=()=>{if(sort.c!==i)sort={c:i,d:1};else if(sort.d===1)sort={c:i,d:-1};else sort={c:-1,d:1};try{localStorage.setItem('sbhub.sort2',JSON.stringify(sort));}catch(e){}drawSortMarks();applySort();};sortKey(th);});
+// A heading that sorts: a Tab stop that Enter or Space presses, with the order told to screen readers
+function sortKey(th){th.tabIndex=0;th.onkeydown=(ev)=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();th.click();}};th.setAttribute('aria-sort','none');}
 const unitCase=(h)=>h.replace(/Mb\/s/g,'<span class="nc">Mb/s</span>');   // headers are upper-cased; a unit keeps its own case
 const sortHead=(label,mark)=>{if(!mark)return unitCase(esc(label));const k=label.lastIndexOf(' ');return unitCase(esc(label.slice(0,k+1)))+`<span class="sw">${unitCase(esc(label.slice(k+1)))}<span class="sa">${mark}</span></span>`;};
-function drawSortMarks(){ths.forEach((th,i)=>setH(th,sortHead(th.dataset.label,sort.c===i?(sort.d===1?'▲':'▼'):'')));}
+function drawSortMarks(){ths.forEach((th,i)=>{th.setAttribute('aria-sort',sort.c!==i?'none':sort.d===1?'ascending':'descending');setH(th,sortHead(th.dataset.label,sort.c===i?(sort.d===1?'▲':'▼'):''));});}
 function applySort(){if(sort.c<0)return;const c=sort.c,d=sort.d;
  const ids=[...rowMap.keys()].sort((a,b)=>{const ka=rowKeys.get(a)[c],kb=rowKeys.get(b)[c];const r=NUMC.has(c)?(ka-kb):String(ka).localeCompare(String(kb),undefined,{sensitivity:'base',numeric:true});return r*d;});
  const tb=$('rows');const cur=[...tb.children].filter(tr=>tr.id!=='norows').map(tr=>Number(tr.dataset.id));
@@ -510,10 +512,11 @@ const ft=(ms)=>ms>0?new Date(ms).toLocaleString([],{month:'numeric',day:'numeric
 async function loadSessions(force){try{const r=await fetch(api('/api/sessions'),{cache:'no-store'});if(!r.ok)return;const txt=await r.text();if(txt===sessLast&&!force)return;sessLast=txt;sessions=JSON.parse(txt).sessions||[];drawSessions();}catch(e){}}
 const sSort={col:-1,desc:false},rSort={col:-1,desc:false},SKEYS=['group','firstUsedMs','lastUsedMs','playerCount'],RKEYS=['user','location','lastJoinMs','lastLeftMs','joins','lan'];
 function sortRows(rows,st,keys){if(st.col<0||st.col>=keys.length)return rows;const k=keys[st.col],m=st.desc?-1:1;return rows.slice().sort((a,b)=>{const x=a[k],y=b[k];return m*((typeof x==='string')?String(x).localeCompare(String(y),undefined,{sensitivity:'base'}):(x>y)-(x<y));});}
-function hookSort(id,st,keys,draw){const ths=document.querySelectorAll('#'+id+' thead th');const base=[...ths].map(t=>t.textContent);ths.forEach((t,i)=>{if(i>=keys.length)return;t.style.cursor='pointer';t.onclick=()=>{if(st.col!==i){st.col=i;st.desc=false;}else if(!st.desc)st.desc=true;else st.col=-1;ths.forEach((h,j)=>{h.innerHTML=sortHead(base[j],j===st.col?(st.desc?'▼':'▲'):'');});draw();};});}
-function drawSessions(){const tb=$('sessions');
- tb.innerHTML=sessions.length?sortRows(sessions,sSort,SKEYS).map(s=>`<tr data-g="${esc(s.group)}" class="${s.group===selGroup?'sel':''}"><td class="user">${esc(s.group)}${s.hasPassword?'&nbsp;&#128274;':''}${s.password?' <span class="d">pw: '+esc(s.password)+'</span>':''}${s.current?' <span class="g" title="the stage the hub is serving now">● current</span>':''}</td><td>${ft(s.firstUsedMs)}</td><td>${ft(s.lastUsedMs)}</td><td class="num">${s.playerCount}</td><td class="pl"><button class="slink" data-link="${esc(s.link||'')}" title="Copy this stage's link">Copy link</button> <span class="d link">${esc(s.link||'')}</span></td><td class="num">${s.current?'':'<button class="srm" title="Remove this stage from the list">✕</button>'}</td></tr>`).join(''):'<tr><td colspan="6" class="d">no stages yet</td></tr>';
+function hookSort(id,st,keys,draw){const ths=document.querySelectorAll('#'+id+' thead th');const base=[...ths].map(t=>t.textContent);ths.forEach((t,i)=>{if(i>=keys.length)return;t.style.cursor='pointer';t.onclick=()=>{if(st.col!==i){st.col=i;st.desc=false;}else if(!st.desc)st.desc=true;else st.col=-1;ths.forEach((h,j)=>{h.innerHTML=sortHead(base[j],j===st.col?(st.desc?'▼':'▲'):'');if(j<keys.length)h.setAttribute('aria-sort',j!==st.col?'none':st.desc?'descending':'ascending');});draw();};sortKey(t);});}
+function drawSessions(){const tb=$('sessions'),fb=document.activeElement,fg=fb&&fb.className==='sopen'?fb.closest('tr').dataset.g:null;
+ tb.innerHTML=sessions.length?sortRows(sessions,sSort,SKEYS).map(s=>`<tr data-g="${esc(s.group)}" class="${s.group===selGroup?'sel':''}"><td class="user"><button class="sopen" aria-expanded="${s.group===selGroup}" title="Show or hide this stage's players and password">${esc(s.group)}</button>${s.hasPassword?'&nbsp;&#128274;':''}${s.password?' <span class="d">pw: '+esc(s.password)+'</span>':''}${s.current?' <span class="g" title="the stage the hub is serving now">● current</span>':''}</td><td>${ft(s.firstUsedMs)}</td><td>${ft(s.lastUsedMs)}</td><td class="num">${s.playerCount}</td><td class="pl"><button class="slink" data-link="${esc(s.link||'')}" title="Copy this stage's link">Copy link</button> <span class="d link">${esc(s.link||'')}</span></td><td class="num">${s.current?'':'<button class="srm" title="Remove this stage from the list" aria-label="Remove ${esc(s.group)} from the list">✕</button>'}</td></tr>`).join(''):'<tr><td colspan="6" class="d">no stages yet</td></tr>';
  tb.querySelectorAll('tr[data-g]').forEach(tr=>{tr.onclick=()=>{selGroup=(selGroup===tr.dataset.g)?null:tr.dataset.g;$('sdmsg').textContent='';drawSessions();};});
+ if(fg!==null)tb.querySelectorAll('tr[data-g]').forEach(tr=>{if(tr.dataset.g===fg)tr.querySelector('button.sopen').focus();});   // the rows were made anew: the keyboard stays on its stage
  tb.querySelectorAll('button.slink').forEach(b=>{b.onclick=async(ev)=>{ev.stopPropagation();const ok=await copyText(b.dataset.link);b.textContent=ok?'Copied':'Copy failed';setTimeout(()=>b.textContent='Copy link',1500);};});
  tb.querySelectorAll('button.srm').forEach(b=>{b.onclick=async(ev)=>{ev.stopPropagation();const g=b.closest('tr').dataset.g;if(!confirm('Remove the stage "'+g+'" from Recent stages?'))return;
    try{const r=await fetch(api('/api/sessions/remove'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:g})});const d=await r.json();if(!d.ok){alert(d.error||'remove failed');return;}if(selGroup===g)selGroup=null;loadSessions(true);}catch(e){alert('remove failed');}};});
@@ -521,7 +524,7 @@ function drawSessions(){const tb=$('sessions');
 function drawDetail(){const picked=sessions.find(x=>x.group===selGroup),s=picked;const d=$('sdetail');if(!s){d.style.display='none';return;}d.style.display='';
  $('spw').closest('.tools').style.display=picked?'':'none';
  setT($('sdtitle'),(picked?'Players seen on "'+s.group+'"':'Players seen on this stage')+' ('+s.playerCount+')');
- $('recent').innerHTML=s.players.length?sortRows(s.players,rSort,RKEYS).map(p=>`<tr><td class="user">${esc(p.user)}</td><td>${p.location?esc(p.location):'<span class="d">–</span>'}</td><td>${ft(p.lastJoinMs)}</td><td>${p.lastLeftMs>=p.lastJoinMs?ft(p.lastLeftMs):'<span class="g">connected</span>'}</td><td class="num">${p.joins}</td><td>${p.lan?'LAN':'WAN'}</td><td>${p.lastLeftMs>=p.lastJoinMs?`<button class="srm prm" data-u="${esc(p.user)}" title="Remove this player from this stage's list">✕</button>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="d">no players recorded on this stage</td></tr>';
+ $('recent').innerHTML=s.players.length?sortRows(s.players,rSort,RKEYS).map(p=>`<tr><td class="user">${esc(p.user)}</td><td>${p.location?esc(p.location):'<span class="d">–</span>'}</td><td>${ft(p.lastJoinMs)}</td><td>${p.lastLeftMs>=p.lastJoinMs?ft(p.lastLeftMs):'<span class="g">connected</span>'}</td><td class="num">${p.joins}</td><td>${p.lan?'LAN':'WAN'}</td><td>${p.lastLeftMs>=p.lastJoinMs?`<button class="srm prm" data-u="${esc(p.user)}" title="Remove this player from this stage's list" aria-label="Remove ${esc(p.user)} from the list">✕</button>`:''}</td></tr>`).join(''):'<tr><td colspan="7" class="d">no players recorded on this stage</td></tr>';
  $('recent').querySelectorAll('button.prm').forEach(b=>{b.onclick=async()=>{const u=b.dataset.u;if(!confirm('Remove "'+u+'" from this stage\'s players?'))return;
    try{const r=await fetch(api('/api/sessions/removeplayer'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:s.group,user:u})});const d=await r.json();if(!d.ok){alert(d.error||'remove failed');return;}loadSessions(true);}catch(e){alert('remove failed');}};});
 )HTML" R"HTML( if(pwPrefillGroup!==selGroup){$('spw').value=s.password||'';pwPrefillGroup=selGroup;}$('spw').placeholder=s.password?'':'(no password — type one to set it)';
@@ -693,8 +696,8 @@ const pvName=(p)=>`<td class="user">${p.user?esc(p.user):'<span class="d">–</s
 function pvRow(p,i){const seen=p.joins>0,gone=p.lastLeftMs>=p.lastJoinMs;
  const head=`${pvName(p)}<td>${p.location?esc(p.location):'<span class="d">–</span>'}</td><td>${seen?lastSeen(p):'<span class="d">–</span>'}</td><td class="num">${seen?p.joins:'<span class="d">–</span>'}</td><td>${seen?(p.lan?'LAN':'WAN'):'<span class="d">–</span>'}</td><td title="${esc(p.appFull||'')}">${p.app?esc(p.app):'<span class="d">–</span>'}</td>`;
  if(p.removed){const full=rmText(p)+(p.addr?' · address '+p.addr:'')+' · removed '+ft(p.removedAtMs)+(p.removedUser&&p.removedUser!==p.user?' as '+p.removedUser:'');
-  return `<tr class="rm">${head}<td class="rmst" title="${esc(full)}">${rmText(p)}</td><td>${pvEnabled?`<button class="slink allow" data-i="${i}" title="Let this player join again now">Allow back</button>`:''}</td><td title="Allow back first">${pvEnabled?'<button class="srm pvx" disabled title="Allow back first">✕</button>':''}</td></tr>`;}
- return `<tr>${head}<td></td><td>${pvEnabled?`<button class="kick prv" data-i="${i}" title="Keep this player out of the stage. You choose how long.">Remove</button>`:''}</td><td>${pvEnabled&&gone?`<button class="srm pvx" data-i="${i}" title="Take this player off the list">✕</button>`:''}</td></tr>`;}
+  return `<tr class="rm">${head}<td class="rmst" title="${esc(full)}">${rmText(p)}</td><td>${pvEnabled?`<button class="slink allow" data-i="${i}" title="Let this player join again now">Allow back</button>`:''}</td><td title="Allow back first">${pvEnabled?'<button class="srm pvx" disabled title="Allow back first" aria-label="Take off the list, allow back first">✕</button>':''}</td></tr>`;}
+ return `<tr>${head}<td></td><td>${pvEnabled?`<button class="kick prv" data-i="${i}" title="Keep this player out of the stage. You choose how long.">Remove</button>`:''}</td><td>${pvEnabled&&gone?`<button class="srm pvx" data-i="${i}" title="Take this player off the list" aria-label="Take this player off the list">✕</button>`:''}</td></tr>`;}
 async function loadPrev(){try{const r=await fetch(api('/api/previous'),{cache:'no-store'});if(!r.ok)return;pvList=(await r.json()).players||[];
  setT($('pvcount'),pvList.length?String(pvList.length):'');$('pvclear').style.display=pvEnabled&&pvList.some(p=>!p.removed&&p.lastLeftMs>=p.lastJoinMs)?'':'none';
  setH($('prevrows'),pvList.length?pvList.map(pvRow).join(''):'<tr><td colspan="9" class="d">nobody has joined yet</td></tr>');}catch(e){}}
@@ -809,7 +812,7 @@ static std::string pageWithConstants() {
 // GET /log — the connection log (and the full hub.log tail) in a readable window of its own:
 // monospace, newest at the bottom, 2-s refresh, "connections only" filter, last-N selector. Embedded in the page's
 // Log tab with ?embed=1. Password-gated like Settings (/api/log answers 403 without web_password).
-static const char* kLogPage = R"HTML(<!doctype html><html><head><meta charset="utf-8"><title>SonoBus RP Hub — Log</title>
+static const char* kLogPage = R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SonoBus RP Hub — Log</title>
 <link rel="icon" type="image/png" href="icon.png">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>

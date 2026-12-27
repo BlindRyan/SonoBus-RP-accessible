@@ -41,6 +41,7 @@ public:
         dragButton.setInterceptsMouseClicks(false, false);
         dragButton.setAlpha(0.3);
         dragButton.setAccessible(false);
+        dragButton.setWantsKeyboardFocus(false);   // only a picture for dragging with the mouse
 
         setFocusContainerType(FocusContainerType::focusContainer);
     }

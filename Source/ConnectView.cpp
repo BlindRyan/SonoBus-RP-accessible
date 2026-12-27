@@ -651,31 +651,36 @@ publicGroupsListModel(this)
     setFocusContainerType(FocusContainerType::keyboardFocusContainer);
     mConnectTab->setFocusContainerType(FocusContainerType::none);
     mConnectTab->getTabbedButtonBar().setFocusContainerType(FocusContainerType::none);
-    // Tab and Shift+Tab move through the controls of the open tab only; the tabs themselves switch with
-    // Ctrl+Tab / Ctrl+Shift+Tab and Cmd (Ctrl) + 1, 2, 3. The tab area and its bar take no focus of their own.
+    // Tab and Shift+Tab go through the open tab's controls, then the three tabs, then Close, so everything can be
+    // reached by Tab alone. Ctrl+Tab / Ctrl+Shift+Tab and Cmd (Ctrl) + 1, 2, 3 still switch tabs directly.
+    // The tab area and its bar take no focus of their own.
     mConnectTab->getTabbedButtonBar().setWantsKeyboardFocus(false);
     mConnectTab->setWantsKeyboardFocus(false);
-    mStagesView->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
-    mRecentsContainer->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
-    mServerConnectViewport->setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+    mStagesView->setFocusContainerType(FocusContainerType::none);
+    mStagesView->setExplicitFocusOrder(1);
+    mRecentsContainer->setFocusContainerType(FocusContainerType::none);
+    mRecentsContainer->setExplicitFocusOrder(1);
+    mServerConnectViewport->setFocusContainerType(FocusContainerType::none);
+    mServerConnectViewport->setExplicitFocusOrder(1);
     // Each tab starts where one types first; the name / instrument / Connect row comes last.
     {
-        // Recents: the list is a Tab stop for screen readers (the focus ring skips it); Clear All is not
-        // (never one key press away); then Tab moves through the name / instrument / Connect row.
+        // Recents: the list is a Tab stop for screen readers (the focus ring skips it); then Tab moves through
+        // the name / instrument / Connect row, and Clear All comes last.
         mRecentsListBox->setWantsKeyboardFocus(true);
         mRecentsListBox->setExplicitFocusOrder(1);
         mRecentsBar->setExplicitFocusOrder(2);
-        mClearRecentsButton->setWantsKeyboardFocus(false);
-        // Private Stage: five stops, hub, stage name, password, your name, instrument; Enter connects.
-        for (Component * c : { (Component *) mServerGroupPasswordShowButton.get(), (Component *) mServerPasteButton.get(),
-                               (Component *) mServerCopyButton.get(), (Component *) mServerShareButton.get() })
-            c->setWantsKeyboardFocus(false);
-        mPrivateBar->setConnectIsTabStop(false);
+        mClearRecentsButton->setWantsKeyboardFocus(true);
+        mClearRecentsButton->setExplicitFocusOrder(3);
+        // Private Stage: hub, stage name, password, show password, paste, copy, then your name, instrument and Connect.
         int order = 1;
         for (Component * c : { (Component *) mServerHostEditor.get(), (Component *) mServerGroupEditor.get(),
-                               (Component *) mServerGroupPasswordEditor.get() })
+                               (Component *) mServerGroupPasswordEditor.get(), (Component *) mServerGroupPasswordShowButton.get(),
+                               (Component *) mServerPasteButton.get(), (Component *) mServerCopyButton.get(), (Component *) mServerShareButton.get() })
             c->setExplicitFocusOrder(order++);
         mPrivateBar->setExplicitFocusOrder(order);
+        mConnectTab->getTabbedButtonBar().setExplicitFocusOrder(2);
+        mConnectTab->setExplicitFocusOrder(1);
+        mConnectCloseButton->setExplicitFocusOrder(2);
     }
 #if JUCE_MAC
     const String tabKeyPrefix = String(CharPointer_UTF8("\xe2\x8c\x98"));
@@ -684,7 +689,7 @@ publicGroupsListModel(this)
 #endif
     for (int i=0; i < mConnectTab->getTabbedButtonBar().getNumTabs(); ++i) {
         if (auto tabbut = mConnectTab->getTabbedButtonBar().getTabButton(i)) {
-            tabbut->setWantsKeyboardFocus(false);
+            tabbut->setWantsKeyboardFocus(true);
             tabbut->setRadioGroupId(2);
             // say plainly what each tab is: the public list is labelled just "STAGES"
             auto * content = mConnectTab->getTabContentComponent(i);
@@ -1943,8 +1948,15 @@ void ConnectView::buttonClicked (Button* buttonThatWasClicked)
         showAdvancedMenu();
     }
     else if (buttonThatWasClicked == mClearRecentsButton.get()) {
-        processor.clearRecentServerConnectionInfos();
-        updateRecents();
+        // Tab reaches this button, so one stray key press must not empty the list
+        Component::SafePointer<ConnectView> safe(this);
+        AlertWindow::showOkCancelBox(AlertWindow::QuestionIcon, TRANS("Clear recent stages"),
+                                     TRANS("Remove all the stages in this list?"), TRANS("Remove All"), TRANS("Cancel"), this,
+                                     ModalCallbackFunction::create([safe](int result) {
+            if (safe == nullptr || result == 0) return;
+            safe->processor.clearRecentServerConnectionInfos();
+            safe->updateRecents();
+        }));
     }
 
 }

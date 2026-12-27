@@ -383,6 +383,7 @@ PeersContainerView::PeersContainerView(SonobusAudioProcessor& proc)
     mUnifiedBufferTimeSlider->setSliderSnapsToMousePosition(false);
     mUnifiedBufferTimeSlider->setChangeNotificationOnlyOnRelease(true);
     mUnifiedBufferTimeSlider->setScrollWheelEnabled(false);
+    mUnifiedBufferTimeSlider->setWantsKeyboardFocus(true);
     mUnifiedBufferTimeSlider->setPopupDisplayEnabled(true, false, this);
     mUnifiedBufferTimeSlider->setColour(Slider::trackColourId, Colour::fromFloatRGBA(0.1, 0.4, 0.6, 0.3));
     mUnifiedBufferTimeSlider->addListener(this);
@@ -677,6 +678,7 @@ PeerViewInfo * PeersContainerView::createPeerViewInfo()
     pvf->bufferTimeSlider     = std::make_unique<Slider>(Slider::LinearBar,  Slider::TextBoxBelow);
     pvf->bufferTimeSlider->setName("buffer");
     pvf->bufferTimeSlider->setTitle(TRANS("Jitter Buffer"));
+    pvf->bufferTimeSlider->setWantsKeyboardFocus(true);
     sbSetBufferSliderStep(*pvf->bufferTimeSlider, processor.getReceiveBufferStepMs());
     pvf->bufferTimeSlider->setTextValueSuffix(" ms");
     //pvf->bufferTimeSlider->getProperties().set ("noFill", true);

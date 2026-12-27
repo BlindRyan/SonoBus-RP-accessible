@@ -35,6 +35,7 @@ CallOutBox& GenericItemChooser::launchPopupChooser(const Array<GenericItemChoose
     auto * chooserPtr = chooser.get();
     // remember who had focus (usually the button that opened this) to return to it on close
     auto * focusedBefore = Component::getCurrentlyFocusedComponent();
+    chooserPtr->nameListAfter(focusedBefore);
     CallOutBox & box = CallOutBox::launchAsynchronously (std::move(chooser), targetBounds, targetComponent, false);
     box.setDismissalMouseClicksAreAlwaysConsumed(true);
     // box.setArrowSize(0);
@@ -65,6 +66,7 @@ CallOutBox& GenericItemChooser::launchPopupChooser(const Array<GenericItemChoose
     auto * chooserPtr = chooser.get();
     // remember who had focus (usually the button that opened this) to return to it on close
     auto * focusedBefore = Component::getCurrentlyFocusedComponent();
+    chooserPtr->nameListAfter(focusedBefore);
     CallOutBox & box = CallOutBox::launchAsynchronously (std::move(chooser), targetBounds, targetComponent);
     box.setDismissalMouseClicksAreAlwaysConsumed(true);
     // box.setArrowSize(0);
@@ -135,6 +137,17 @@ void GenericItemChooser::setCurrentRow(int index)
     table.updateContent();
 }
 
+
+// The list is named by its heading ("SELECT INPUT:"), or else by the control that opened it.
+void GenericItemChooser::nameListAfter(Component * opener)
+{
+    String title;
+    if (! items.isEmpty() && items.getReference(0).name.trim().endsWithChar(':'))
+        title = items.getReference(0).name.trim().dropLastCharacters(1).toLowerCase();
+    else if (opener != nullptr)
+        if (auto * h = opener->getAccessibilityHandler(); h != nullptr && opener->getNumChildComponents() < 8) title = h->getTitle();   // not a whole window
+    table.setTitle(title.isNotEmpty() ? title : TRANS("Choices"));
+}
 
 void GenericItemChooser::focusList()
 {

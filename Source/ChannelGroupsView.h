@@ -501,7 +501,8 @@ protected:
     void setDestLabel(ChannelGroupView * pvf, const String & text);
     int destWidthFor(ChannelGroupView * pvf, int minWidth) const;
     int destMinWidthFor(ChannelGroupView * pvf, int minWidth) const;   // channel part + "…" only
-    void updateCutTooltips();   // full output route and name in the hover while a row shows them cut
+    void updateCutTooltips();
+    void updateStripNames();   // screen readers: whose strip each control belongs to   // full output route and name in the hover while a row shows them cut
     bool mDestTextChanged = false;
     int getChanGroupForPoint(Point<int> pos, bool inbetween);
 

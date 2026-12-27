@@ -3,6 +3,7 @@
 
 
 #include "SonoMultiStateDrawableButton.h"
+#include "ScreenReaderAnnouncer.h"
 
 SonoMultiStateDrawableButton::SonoMultiStateDrawableButton(const String& buttonName,
                                                            std::vector<std::unique_ptr<Drawable>> stateImages_,
@@ -22,6 +23,7 @@ void SonoMultiStateDrawableButton::internalClickCallback(const ModifierKeys& key
     setState(currentState + 1);
 
     setClickingTogglesState(false);
+    ScreenReaderAnnouncer::announce(this, stateLabels[currentState], false);   // say the new choice
     Button::internalClickCallback(keys);
 }
 
@@ -30,7 +32,13 @@ void SonoMultiStateDrawableButton::setState(int state)
     currentState = state % numberOfStates;
     setButtonText(stateLabels[currentState]);
     setImages(stateImages[currentState].get());
+    if (spokenName.isNotEmpty()) setTitle(spokenName + ": " + stateLabels[currentState]);
 
     repaint();
 }
 
+void SonoMultiStateDrawableButton::setSpokenName(const String & name)
+{
+    spokenName = name;
+    setTitle(name + ": " + stateLabels[currentState]);
+}

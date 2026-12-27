@@ -21,6 +21,7 @@ LatencyMatchView::LatencyMatchView(SonobusAudioProcessor& proc) :  sonoSliderLNF
     mMainSlider->setTextValueSuffix(" ms");
     //mMainSlider->getProperties().set ("noFill", true);
     mMainSlider->setScrollWheelEnabled(false);
+    mMainSlider->setWantsKeyboardFocus(true);
 
     mTitleLabel = std::make_unique<Label>("title", TRANS("Group Latency Match"));
     mTitleLabel->setJustificationType(Justification::centred);

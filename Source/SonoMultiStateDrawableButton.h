@@ -15,13 +15,17 @@ public:
 
     void setState(int state);
 
+    // What the button sets ("Loop"); a screen reader gets it with the choice it is on ("Loop: Stop at End")
+    void setSpokenName(const String & name);
+
 protected:
     void internalClickCallback(const ModifierKeys &keys) override;
     
 private:
     std::vector<std::unique_ptr<Drawable>> stateImages;
     std::vector<String> stateLabels;
+    String spokenName;
 
-    int currentState;
+    int currentState = 0;
     int numberOfStates;
 };
