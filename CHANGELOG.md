@@ -2,6 +2,18 @@
 
 What changed in each release of SonoBus RP (the player) and SonoBus RP Hub (the server). Newest first.
 
+## 2026-12-27
+
+### SonoBus RP Hub 1.4.5 (Mac, Linux, Windows)
+
+- Fixed: after a hub restart or update, a player could stay silent until they left and joined again. Players now come back by themselves.
+- Fixed: on good internet connections, the extra delay the hub adds after a rough moment could stay up to 5 ms too high. It now comes back down.
+- Fixed: a hub that started before its network was up could give players outside your network a wrong address, so they had no audio. It now keeps looking until it has the right one.
+- Fixed (Mac): opening SonoBus RP Hub did nothing while only one of your other stages was still running. The main hub's window now always opens.
+- Changed (Mac): quitting the hub now also stops your other stages, and it asks first if players are on them. They start again when you open the hub.
+- Security: limits on the hub's connection port. After 5 different wrong stage passwords, an address has to wait 15 minutes. Please update.
+- Linux: setup asks for a web page password, and the web page stays on unless you set its port to 0. Lost the password? Run sudo /opt/sonobus-rp-hub/sonobus-rp-hub --reset-web-password.
+
 ## 2026-12-24
 
 ### SonoBus RP Hub 1.4.4 (Mac, Linux, Windows)

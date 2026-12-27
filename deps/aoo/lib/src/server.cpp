@@ -11,7 +11,11 @@
 #include <functional>
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <random>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 #define AOONET_MSG_CLIENT_PING \
     AOO_MSG_DOMAIN AOONET_MSG_CLIENT AOONET_MSG_PING
@@ -65,9 +69,24 @@ extern std::mutex g_sbKickMutex;
 extern std::mutex g_sbHubLanMutex;
 extern bool g_sbHubLanPending;
 extern std::string g_sbHubLanCidr, g_sbHubLanLocalIp;
+extern std::string g_sbHubPublicIp;
+extern int g_sbHubPublicPort;
 static const char* const kSbHubUser = "SonoBus-Hub";   // the hub's own member of its group
 extern std::vector<std::string> g_sbKickNames;
 static void sb_conn_event(const char* kind, const ip_address& a, const std::string& user, const std::string& group, const std::string& detail);
+// Lines that anyone who reaches the port can cause: a burst of each kind, then one every 10 s. Server thread only.
+static bool sb_log_ok(const char* kind){
+    struct bucket { double left = 40.0; std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now(); };
+    static std::map<std::string, bucket> buckets;
+    auto& b = buckets[kind];
+    const auto now = std::chrono::steady_clock::now();
+    b.left += std::chrono::duration<double>(now - b.at).count() / 10.0;
+    if (b.left > 40.0) b.left = 40.0;
+    b.at = now;
+    if (b.left < 1.0) return false;
+    b.left -= 1.0;
+    return true;
+}
 // Why a player's connection ended, from the socket result (0 = the other side closed it in order).
 static std::string sb_close_reason(int err){
 #ifdef _WIN32
@@ -188,7 +207,7 @@ aoonet_server * aoonet_server_new(int port, int32_t *err) {
 aoo::net::server::server(int tcpsocket, int udpsocket)
     : tcpsocket_(tcpsocket), udpsocket_(udpsocket)
 {
-    { std::lock_guard<std::mutex> lk(g_sbHubLanMutex); g_sbHubLanPending = false; }   // nothing left over from a server before this one
+    { std::lock_guard<std::mutex> lk(g_sbHubLanMutex); g_sbHubLanPending = false; g_sbHubPublicIp.clear(); }   // nothing left over from a server before this one
     g_sbServer.store(this, std::memory_order_release);
 #ifdef _WIN32
     waitevent_ = CreateEvent(NULL, FALSE, FALSE, NULL);
@@ -262,12 +281,18 @@ int32_t aoo::net::server::run(){
             }
         }
         // The hub's LAN changed (network came up late, address change): new subnet, new local address of the hub's member.
+        // Or its public address was found: players who join from now on are given it.
         {
-            std::string cidr, ip; bool pending = false;
+            std::string cidr, ip, pub; bool pending = false; int pubPort = 0;
             {
                 std::lock_guard<std::mutex> lk(g_sbHubLanMutex);
                 pending = g_sbHubLanPending; g_sbHubLanPending = false;
                 cidr = g_sbHubLanCidr; ip = g_sbHubLanLocalIp;
+                pub.swap(g_sbHubPublicIp); pubPort = g_sbHubPublicPort;
+            }
+            if (auto u = pub.empty() ? nullptr : find_user(kSbHubUser); u && u->endpoint){
+                u->endpoint->public_address = ip_address(pub, pubPort);
+                std::cerr << "[SRV] hub public address now " << pub << ":" << pubPort << "\n";
             }
             if (pending){
                 set_lan_subnet(cidr.c_str());
@@ -375,7 +400,7 @@ std::shared_ptr<user> server::get_user(const std::string& name,
                 e = error::name_in_use;
                 return nullptr;
             }
-            std::cerr << "[SRV] LOGIN evicting stale session for user='"
+            if (sb_log_ok("replaced")) std::cerr << "[SRV] LOGIN evicting stale session for user='"
                       << name << "' (same player, " << oldIp << ")\n";
             usr->endpoint->sb_close_why = "reason: replaced by a new login with the same name";
             usr->endpoint->close(true);
@@ -422,7 +447,15 @@ std::mutex g_sbGroupPolicyMutex;
 bool g_sbGroupPolicyOn = false;
 bool g_sbGroupPolicyOpen = true;   // hub has no password: anyone with the group name gets in, whatever password they send
 std::string g_sbGroupPolicyName, g_sbGroupPolicyPwd;
-// Stage limits and kicks, decided by the hub. The gate returns 1 to admit; 0 with a reason for the player.
+std::string g_sbHubMemberName, g_sbHubMemberPwd;   // the hub's own login: its name is refused to anyone without this password
+// The hub's own member gets every player's address and stands for the hub at the players: nobody else may use its name.
+static bool sb_hub_name_refused(const std::string& name, const std::string& pwd){
+    std::lock_guard<std::mutex> lk(g_sbGroupPolicyMutex);
+    if (!g_sbGroupPolicyOn || (name != kSbHubUser && name != g_sbHubMemberName)) return false;
+    return g_sbHubMemberPwd.empty() || name != g_sbHubMemberName || pwd != g_sbHubMemberPwd;
+}
+// Stage limits and kicks, decided by the hub. The gate returns 1 to admit; 0 with a reason for the player; 2 = not yet:
+// the connection is closed without an answer and the player connects again by itself.
 typedef int (*sb_join_gate_fn)(const char* ip, const char* user, int others, char* why, int whylen);
 std::atomic<sb_join_gate_fn> g_sbJoinGate{nullptr};
 // Whether two addresses are the same player, decided by the hub (its own site reached through the router and over
@@ -436,6 +469,10 @@ static bool sb_same_player(std::string a, std::string b){
     auto fn = g_sbSamePlayer.load(std::memory_order_acquire);
     return fn && fn(a.c_str(), b.c_str()) != 0;
 }
+// Wrong stage passwords per address, counted by the hub. what: -1 = is this address refused right now (1 = yes),
+// 0 = it sent this wrong password, 1 = it sent the right one.
+typedef int (*sb_password_limit_fn)(const char* ip, const char* password, int what);
+std::atomic<sb_password_limit_fn> g_sbPasswordLimit{nullptr};
 std::mutex g_sbKickMutex;
 std::vector<std::string> g_sbKickNames;   // closed by the run loop, which owns the client list
 std::atomic<server*> g_sbServer{nullptr};
@@ -449,6 +486,8 @@ std::atomic<bool> g_sbHubStage{false};   // a hub owns this server (set with the
 std::mutex g_sbHubLanMutex;   // a LAN change asked for by the hub, applied by the run loop
 bool g_sbHubLanPending = false;
 std::string g_sbHubLanCidr, g_sbHubLanLocalIp;
+std::string g_sbHubPublicIp;       // same: a public address found after the start, empty = nothing new
+int g_sbHubPublicPort = 0;
 std::mutex g_sbLanHintMutex;
 std::string g_sbLanHintGateway, g_sbLanHintPublic, g_sbLanHintHost;
 int g_sbLanHintPort = 0;
@@ -472,12 +511,12 @@ std::shared_ptr<group> server::get_group(const std::string& name,
         std::lock_guard<std::mutex> lk(g_sbGroupPolicyMutex);
         if (g_sbGroupPolicyOn){
             if (name != g_sbGroupPolicyName){
-                LOG_WARNING("aoo_server: group '" << name << "' refused (this hub serves only '" << g_sbGroupPolicyName << "')");
+                if (sb_log_ok("group")) LOG_WARNING("aoo_server: group '" << name << "' refused (this hub serves only '" << g_sbGroupPolicyName << "')");
                 e = error::permission_denied;
                 return nullptr;
             }
             if (!g_sbGroupPolicyOpen && pwd != g_sbGroupPolicyPwd){   // open hub: a player's stale saved password must not lock them out
-                LOG_WARNING("aoo_server: wrong password for group '" << name << "'");
+                if (sb_log_ok("password")) LOG_WARNING("aoo_server: wrong password for group '" << name << "'");
                 e = error::wrong_password;
                 return nullptr;
             }
@@ -693,6 +732,10 @@ void server::on_user_joined_group(user& usr, group& grp){
                     std::cerr << "[SRV]     LAN-classified recipient '" << dest->source_addr().name()
                               << "': advertising '" << u.name << "' as LAN-only "
                               << pub_name << ":" << pub_port << "\n";
+                } else if (u.name == kSbHubUser && !dest_is_loopback && (is_loopback_name(pub_name) || pub_name.rfind("0.", 0) == 0)) {
+                    // The hub's own login came over loopback and its public address is not known: nobody else can use 127.0.0.1
+                    pub_name = loc_name;
+                    pub_port = loc_port;
                 }
 
                 osc::OutboundPacketStream msg(buf, sizeof(buf));
@@ -802,9 +845,102 @@ void server::on_public_group_removed(group& grp)
     }
 }
 
+// Connections. Members of the stage are never closed to make room. Everybody else is, the ones that have not
+// logged in first and the oldest of them first.
+static constexpr int kSbUnloggedPerAddress = 16;  // a whole band behind one router may come back at the same moment
+static constexpr auto kSbLoginTime = std::chrono::seconds(10);     // a player's app logs in within about 5 s
+static constexpr auto kSbLoginUsual = std::chrono::seconds(3);
+static constexpr int kSbAcceptsPerWake = 32;
+
+static int sb_max_clients(){
+#ifdef _WIN32
+    const int most = 60;   // one wait takes 64 handles and three of them are the server's own
+#else
+    static const int most = []{
+        // Each player also has an audio socket, and the rest of the program needs some.
+        struct rlimit r;
+        if (getrlimit(RLIMIT_NOFILE, &r) != 0) return 96;
+        const long long files = r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 1024 ? 1024 : (long long) r.rlim_cur;
+        return files < 128 ? 32 : (int)((files - 64) / 2);
+    }();
+#endif
+    const int players = g_sbStageMaxPlayers.load(std::memory_order_relaxed);
+    const int want = players > 32 ? players + 1 + 32 : 64;
+    return players > 0 && want < most ? want : most;
+}
+
+bool server::sb_accept(int sock, const ip_address& addr){
+    const std::string ip = addr.name();
+    int total = 0, same = 0, rank = 4;
+    client_endpoint *oldestSame = nullptr, *spare = nullptr;
+    for (auto& c : clients_){   // in order of arrival
+        if (!c->is_active()) continue;
+        ++total;
+        if (c->sb_on_stage()) continue;
+        const std::string other = c->source_addr().name();
+        if (!c->sb_logged_in() && other == ip && same++ == 0) oldestSame = c.get();
+        // This computer's own connections (the hub's member of the stage is one) go last.
+        const int r = (c->sb_logged_in() ? 1 : 0) + (is_loopback_name(other) ? 2 : 0);
+        if (r < rank){ rank = r; spare = c.get(); }
+    }
+    client_endpoint* out = nullptr;
+    const char* refused = nullptr;
+    if (same >= kSbUnloggedPerAddress && !is_loopback_name(ip)){
+        if (std::chrono::steady_clock::now() - oldestSame->sb_since > kSbLoginUsual) out = oldestSame;
+        else refused = "too many connections from this address that have not logged in";
+    } else if (total >= sb_max_clients()){
+        out = spare;
+        if (!out) refused = "no connection is free";
+    }
+    if (refused){
+        socket_close(sock);
+        sb_conn_event("connection-refused", addr, "", "", refused);
+        return false;
+    }
+    if (out){
+        out->sb_close_why = "reason: made room for a new connection";
+        out->close();
+    }
+    clients_.push_back(std::make_unique<client_endpoint>(*this, sock, addr));
+    sb_conn_event("tcp-connect", addr, "", "", "");
+    LOG_VERBOSE("aoo_server: accepted client (IP: " << ip << ", port: " << addr.port() << ")");
+    return out != nullptr;
+}
+
+bool server::sb_waiting_for_login() const {
+    return std::any_of(clients_.begin(), clients_.end(),
+                       [](auto& c){ return c->is_active() && !c->sb_logged_in(); });
+}
+
+bool server::sb_close_unlogged(){
+    bool closed = false;
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& c : clients_){
+        if (c->is_active() && !c->sb_logged_in() && now - c->sb_since > kSbLoginTime){
+            c->sb_close_why = "reason: no login within 10 s";
+            c->close();
+            closed = true;
+        }
+    }
+    return closed;
+}
+
+bool server::sb_was_on_stage(const std::string& ip, int64_t token) const {
+    return token != 0 && std::find(sb_known_players_.begin(), sb_known_players_.end(),
+                                   std::make_pair(ip, token)) != sb_known_players_.end();
+}
+
+void server::sb_remember_player(const std::string& ip, int64_t token){
+    if (token == 0 || sb_was_on_stage(ip, token)) return;
+    if (sb_known_players_.size() >= 256) sb_known_players_.erase(sb_known_players_.begin());
+    sb_known_players_.emplace_back(ip, token);
+}
 
 void server::wait_for_event(){
     bool didclose = false;
+    // Connections closed outside this function leave the list before it is waited on.
+    if (std::any_of(clients_.begin(), clients_.end(), [](auto& c){ return !c->is_active(); })) update();
+    const bool logins = sb_waiting_for_login();   // then the wait ends once a second to look at their time
 #ifdef _WIN32
     // allocate three extra slots for master TCP socket, UDP socket and wait event
     int numevents = (clients_.size() + 3);
@@ -820,7 +956,7 @@ void server::wait_for_event(){
     events[udpindex] = udpevent_;
     events[waitindex] = waitevent_;
 
-    DWORD result = WaitForMultipleObjects(numevents, events, FALSE, INFINITE);
+    DWORD result = WaitForMultipleObjects(numevents, events, FALSE, logins ? 1000 : INFINITE);
 
     WSANETWORKEVENTS ne;
     memset(&ne, 0, sizeof(ne));
@@ -831,15 +967,11 @@ void server::wait_for_event(){
 
         if (ne.lNetworkEvents & FD_ACCEPT){
             // accept new clients
-            while (true){
+            for (int n = 0; n < kSbAcceptsPerWake; ++n){
                 ip_address addr;
                 auto sock = accept(tcpsocket_, (struct sockaddr *)&addr.address, &addr.length);
                 if (sock != INVALID_SOCKET){
-                    clients_.push_back(std::make_unique<client_endpoint>(*this, sock, addr));
-                sb_conn_event("tcp-connect", addr, "", "", "");   
-                    sb_conn_event("tcp-connect", addr, "", "", "");   
-                    LOG_VERBOSE("aoo_server: accepted client (IP: "
-                                << addr.name() << ", port: " << addr.port() << ")");
+                    if (sb_accept((int)sock, addr)) didclose = true;
                 } else {
                     int err = socket_errno();
                     if (err != WSAEWOULDBLOCK){
@@ -903,7 +1035,7 @@ void server::wait_for_event(){
     fds[waitindex].fd = waitpipe_[0];
 
     // NOTE: macOS requires the negative timeout to be exactly -1!
-    int result = poll(fds, numfds, -1);
+    int result = poll(fds, numfds, logins ? 1000 : -1);
     if (result < 0){
         int err = errno;
         if (err == EINTR){
@@ -927,14 +1059,11 @@ void server::wait_for_event(){
     
     if (fds[tcpindex].revents & POLLIN){
         // accept new clients
-        while (true){
+        for (int n = 0; n < kSbAcceptsPerWake; ++n){
             ip_address addr;
             int sock = accept(tcpsocket_, (struct sockaddr *)&addr.address, &addr.length);
             if (sock >= 0){
-                clients_.push_back(std::make_unique<client_endpoint>(*this, sock, addr));
-                sb_conn_event("tcp-connect", addr, "", "", "");   
-                LOG_VERBOSE("aoo_server: accepted client (IP: "
-                            << addr.name() << ", port: " << addr.port() << ")");
+                if (sb_accept(sock, addr)) didclose = true;
             } else {
                 int err = socket_errno();
                 if (err != EWOULDBLOCK){
@@ -951,7 +1080,7 @@ void server::wait_for_event(){
 
 
     for (int i = 0; i < numclients; ++i){
-        if (fds[i].revents & POLLIN){
+        if ((fds[i].revents & POLLIN) && clients_[i]->is_active()){
             // receive data from client
             if (!clients_[i]->receive_data()){
                 clients_[i]->close();
@@ -960,6 +1089,8 @@ void server::wait_for_event(){
         }
     }
 #endif
+
+    if (sb_close_unlogged()) didclose = true;
 
     if (didclose){
         update();
@@ -1066,18 +1197,18 @@ void server::receive_udp(){
                 int32_t type;
                 auto onset = aoonet_parse_pattern(buf, result, &type);
                 if (!onset){
-                    LOG_WARNING("aoo_server: not an AOO NET message!");
+                    if (sb_log_ok("udp-bad")) LOG_WARNING("aoo_server: not an AOO NET message!");
                     return;
                 }
 
                 if (type != AOO_TYPE_SERVER){
-                    LOG_WARNING("aoo_server: not a client message!");
+                    if (sb_log_ok("udp-bad")) LOG_WARNING("aoo_server: not a client message!");
                     return;
                 }
 
                 handle_udp_message(msg, onset, addr);
             } catch (const osc::Exception& e){
-                LOG_ERROR("aoo_server: exception in receive_udp: " << e.what());
+                if (sb_log_ok("udp-bad")) LOG_ERROR("aoo_server: exception in receive_udp: " << e.what());
             }
         } else if (result < 0){
             int err = socket_errno();
@@ -1139,7 +1270,7 @@ void server::handle_udp_message(const osc::ReceivedMessage &msg, int onset,
             send_udp_message(reply.Data(), (int32_t) reply.Size(), addr);
         } else if (!strcmp(pattern, AOONET_MSG_REQUEST)){
             // reply with /reply message
-            std::cerr << "[SRV] UDP REQUEST from " << addr.name() << ":" << addr.port() << "\n";
+            if (sb_log_ok("udp-request")) std::cerr << "[SRV] UDP REQUEST from " << addr.name() << ":" << addr.port() << "\n";
             char buf[512];
             osc::OutboundPacketStream reply(buf, sizeof(buf));
             reply << osc::BeginMessage(AOONET_MSG_CLIENT_REPLY)
@@ -1147,7 +1278,7 @@ void server::handle_udp_message(const osc::ReceivedMessage &msg, int onset,
 
             send_udp_message(reply.Data(), (int32_t) reply.Size(), addr);
         } else {
-            LOG_ERROR("aoo_server: unknown message " << pattern);
+            if (sb_log_ok("udp-bad")) LOG_ERROR("aoo_server: unknown message " << pattern);
         }
     } catch (const osc::Exception& e){
         LOG_ERROR("aoo_server: exception on handling " << pattern
@@ -1322,10 +1453,14 @@ std::string client_endpoint::sb_user_name() const {
     return user_ ? user_->name : std::string();
 }
 
+bool client_endpoint::sb_on_stage() const {
+    return user_ && user_->num_groups() > 0;
+}
+
 void client_endpoint::close(bool notify){
     if (socket >= 0){
         LOG_VERBOSE("aoo_server: close client endpoint");
-        std::cerr << "[SRV] close client endpoint (fd=" << socket
+        if (sb_on_stage() || sb_log_ok("close")) std::cerr << "[SRV] close client endpoint (fd=" << socket
                   << " user='" << (user_ ? user_->name : std::string("<none>"))
                   << "' notify=" << (notify ? 1 : 0) << ")\n";
         socket_close(socket);
@@ -1371,7 +1506,7 @@ void client_endpoint::send_message(const char *msg, int32_t size){
                 #endif
                     {
                         // TODO handle error
-                        LOG_ERROR("aoo_server: send() failed (" << err << ")");
+                        if (sb_log_ok("send")) LOG_ERROR("aoo_server: send() failed (" << err << ")");
                     } else {
                         // store in pending buffer
                         pending_send_data_.assign(buf + nbytes, buf + total);
@@ -1383,7 +1518,7 @@ void client_endpoint::send_message(const char *msg, int32_t size){
         }
         LOG_DEBUG("aoo_server: sent " << msg << " to client");
     } else {
-        LOG_ERROR("aoo_server: couldn't send " << msg << " to client");
+        if (sb_log_ok("send")) LOG_ERROR("aoo_server: couldn't send " << msg << " to client");
     }
 }
 
@@ -1393,7 +1528,7 @@ bool client_endpoint::receive_data(){
         char buffer[AOO_MAXPACKETSIZE];
         auto result = recv(socket, buffer, sizeof(buffer), 0);
         if (result == 0){
-            LOG_WARNING("client_endpoint: connection was closed");
+            if (sb_on_stage() || sb_log_ok("closed")) LOG_WARNING("client_endpoint: connection was closed");
             sb_close_why = sb_close_reason(0);
             return false;
         }
@@ -1413,7 +1548,7 @@ bool client_endpoint::receive_data(){
             else
             {
                 // TODO handle error
-                LOG_ERROR("client_endpoint: recv() failed (" << err << ")");
+                if (sb_on_stage() || sb_log_ok("recv")) LOG_ERROR("client_endpoint: recv() failed (" << err << ")");
                 sb_close_why = sb_close_reason(err);
                 return false;
             }
@@ -1424,6 +1559,7 @@ bool client_endpoint::receive_data(){
         // handle packets
         uint8_t buf[AOO_MAXPACKETSIZE];
         while (true){
+            if (sb_drop) return false;
             auto size = recvbuffer_.read_packet(buf, sizeof(buf));
             if (size > 0){
                 try {
@@ -1456,7 +1592,7 @@ bool client_endpoint::receive_data(){
                         // ignore
                     }
                 } catch (const osc::Exception& e){
-                    LOG_ERROR("aoo_server: exception in client_endpoint::receive_data: " << e.what());
+                    if (sb_log_ok("bad")) LOG_ERROR("aoo_server: exception in client_endpoint::receive_data: " << e.what());
                 }
             } else {
                 break;
@@ -1473,7 +1609,7 @@ void client_endpoint::handle_message(const osc::ReceivedMessage &msg){
     if ((len < onset) ||
         memcmp(msg.AddressPattern(), AOO_MSG_DOMAIN AOONET_MSG_SERVER, onset))
     {
-        LOG_ERROR("aoo_server: received bad message " << msg.AddressPattern()
+        if (sb_log_ok("bad")) LOG_ERROR("aoo_server: received bad message " << msg.AddressPattern()
                   << " from client");
         sb_conn_event("bad-message", addr_, user_ ? user_->name : std::string(), "", std::string("pattern ") + msg.AddressPattern());   
         return;
@@ -1495,11 +1631,11 @@ void client_endpoint::handle_message(const osc::ReceivedMessage &msg){
         } else if (!strcmp(pattern, AOONET_MSG_GROUP_PUBLIC)){
             handle_group_public(msg);
         } else {
-            LOG_ERROR("aoo_server: unknown message " << msg.AddressPattern());
+            if (sb_log_ok("bad")) LOG_ERROR("aoo_server: unknown message " << msg.AddressPattern());
             sb_conn_event("bad-message", addr_, user_ ? user_->name : std::string(), "", std::string("unknown ") + msg.AddressPattern());   
         }
     } catch (const osc::Exception& e){
-        LOG_ERROR("aoo_server: exception on handling " << msg.AddressPattern()
+        if (sb_log_ok("bad")) LOG_ERROR("aoo_server: exception on handling " << msg.AddressPattern()
                   << " message: " << e.what());
         sb_conn_event("bad-message", addr_, user_ ? user_->name : std::string(), "", std::string("malformed ") + msg.AddressPattern() + ": " + e.what());   
     }
@@ -1536,7 +1672,10 @@ void client_endpoint::handle_login(const osc::ReceivedMessage& msg)
     }
     
     server::error err;
-    if (!user_){
+    if (!user_ && sb_hub_name_refused(username, password)){
+        errmsg = "The name \"" + username + "\" is kept for the hub. Please choose another name.";
+        sb_conn_event("login-refused", addr_, username, "", "this name is kept for the hub");
+    } else if (!user_){
         user_ = server_->get_user(username, password, addr_, err);
         if (user_){
             // success
@@ -1544,7 +1683,7 @@ void client_endpoint::handle_login(const osc::ReceivedMessage& msg)
             local_address = ip_address(local_ip, local_port);
             user_->endpoint = this;
 
-            std::cerr << "[SRV] LOGIN user='" << username
+            if (sb_log_ok("login")) std::cerr << "[SRV] LOGIN user='" << username
                       << "' claims public=" << public_ip << ":" << public_port
                       << " local=" << local_ip << ":" << local_port << "\n";
 
@@ -1589,9 +1728,29 @@ void client_endpoint::handle_group_join(const osc::ReceivedMessage& msg)
         is_public = (it++)->AsBool();
     }
 
-    server::error err;
+    server::error err = server::error::none;
     if (user_){
-        auto grp = server_->get_group(name, password, is_public, err);
+        // The stage password: an address that sent too many wrong ones gets the same answer whatever it sends.
+        // Someone who is or was on the stage from there has shown the password already.
+        sb_password_limit_fn limit = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_sbGroupPolicyMutex);
+            if (g_sbGroupPolicyOn && !g_sbGroupPolicyOpen && name == g_sbGroupPolicyName)
+                limit = g_sbPasswordLimit.load(std::memory_order_acquire);
+        }
+        const std::string from = addr_.name();
+        const bool notChecked = limit && !sb_on_stage() && !server_->sb_was_on_stage(from, token) && limit(from.c_str(), "", -1);
+        std::shared_ptr<group> grp;
+        if (notChecked){
+            err = server::error::wrong_password;
+        } else {
+            grp = server_->get_group(name, password, is_public, err);
+            // No password at all is a player who has not been asked yet, not a guess.
+            static const std::string none = encrypt("");
+            if (limit && err == server::error::wrong_password && !password.empty() && password != none)
+                limit(from.c_str(), password.c_str(), 0);
+            else if (limit && grp) limit(from.c_str(), "", 1);
+        }
         std::string refusal;
         if (grp){
             bool member = false;
@@ -1604,7 +1763,13 @@ void client_endpoint::handle_group_join(const osc::ReceivedMessage& msg)
             auto gate = g_sbJoinGate.load(std::memory_order_acquire);
             if (!member && gate){
                 char why[256] = {0};
-                if (!gate(std::string(addr_.name()).c_str(), user_->name.c_str(), others, why, (int)sizeof(why))){
+                const int verdict = gate(std::string(addr_.name()).c_str(), user_->name.c_str(), others, why, (int)sizeof(why));
+                if (verdict == 2){
+                    sb_close_why = "reason: the hub does not know its public address yet, the player tries again";
+                    sb_drop = true;
+                    return;
+                }
+                if (!verdict){
                     refusal = why[0] ? why : "the host does not admit you right now";
                 }
             }
@@ -1615,6 +1780,7 @@ void client_endpoint::handle_group_join(const osc::ReceivedMessage& msg)
         } else if (grp){
             if (user_->add_group(grp)){
                 grp->add_user(user_);
+                if (limit) server_->sb_remember_player(from, token);
                 server_->on_user_joined_group(*user_, *grp);
                 result = 1;
                 sb_conn_event("join", addr_, user_->name, name, "");   
@@ -1632,6 +1798,7 @@ void client_endpoint::handle_group_join(const osc::ReceivedMessage& msg)
             }
             // Say WHY on the connection log (wrong group name vs wrong password)
             sb_conn_event("join-refused", addr_, user_->name, name,
+                          notChecked ? "password not checked: too many wrong ones from this address" :
                           err == server::error::wrong_password ? "wrong password" :
                           err == server::error::permission_denied ? "refused (this hub serves another group)" : errmsg);
         }
@@ -1768,6 +1935,11 @@ extern "C" void aoo_sb_set_group_policy(const char* name, const char* pwd){   //
     aoo::net::g_sbGroupPolicyPwd = aoo::net::encrypt(pwd ? pwd : "");   // compare like the wire: MD5 hex of the password
     aoo::net::g_sbGroupPolicyOpen = (pwd == nullptr || *pwd == 0);
 }
+extern "C" void aoo_sb_set_hub_member(const char* name, const char* pwd){   // the hub's own login, set before the server runs
+    std::lock_guard<std::mutex> lk(aoo::net::g_sbGroupPolicyMutex);
+    aoo::net::g_sbHubMemberName = name ? name : "";
+    aoo::net::g_sbHubMemberPwd = pwd && *pwd ? aoo::net::encrypt(pwd) : std::string();
+}
 extern "C" void aoo_sb_set_conn_event_handler(aoo::net::sb_conn_event_fn fn){   // Connection log hook
     aoo::net::g_sbConnEventHandler.store(fn, std::memory_order_release);
 }
@@ -1776,6 +1948,9 @@ extern "C" void aoo_sb_set_fwprobe_req_handler(aoo::net::sb_fwprobe_req_fn fn){
 }
 extern "C" void aoo_sb_set_join_gate(aoo::net::sb_join_gate_fn fn){
     aoo::net::g_sbJoinGate.store(fn, std::memory_order_release);
+}
+extern "C" void aoo_sb_set_password_limit(aoo::net::sb_password_limit_fn fn){
+    aoo::net::g_sbPasswordLimit.store(fn, std::memory_order_release);
 }
 extern "C" void aoo_sb_set_same_player(aoo::net::sb_same_player_fn fn){
     aoo::net::g_sbSamePlayer.store(fn, std::memory_order_release);
@@ -1794,6 +1969,15 @@ extern "C" void aoo_sb_set_hub_lan(const char* cidr, const char* hubLocalIp){
         aoo::net::g_sbHubLanCidr = cidr ? cidr : "";
         aoo::net::g_sbHubLanLocalIp = hubLocalIp ? hubLocalIp : "";
         aoo::net::g_sbHubLanPending = true;
+    }
+    if (auto s = aoo::net::g_sbServer.load(std::memory_order_acquire)) s->sb_wake();
+}
+// The hub's public address, found after its member logged in. Applied on the server's own thread.
+extern "C" void aoo_sb_set_hub_public(const char* ip, int port){
+    {
+        std::lock_guard<std::mutex> lk(aoo::net::g_sbHubLanMutex);
+        aoo::net::g_sbHubPublicIp = ip ? ip : "";
+        aoo::net::g_sbHubPublicPort = port;
     }
     if (auto s = aoo::net::g_sbServer.load(std::memory_order_acquire)) s->sb_wake();
 }
