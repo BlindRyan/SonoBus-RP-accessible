@@ -5,6 +5,9 @@
 #include "SonobusHubGeo.h"
 #include "SonobusHubSettings.h"
 #include <cstdio>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <iostream>
 
 namespace sb_hub_gui {
@@ -123,6 +126,11 @@ void HubUpdateCheck::checkOnce() {
    #if SONOBUS_HUB_ACCESSIBLE
     url = obj->getProperty("html_url").toString();   // the release page, for Download when it can't install itself
    #endif
+    // Only https addresses from the update server are used: one is opened in the browser, one is downloaded and
+    // installed. (A test feed, named by SB_HUB_UPDATE_CHECK_URL on this machine, may point at a local file.)
+    const bool testFeed = std::getenv("SB_HUB_UPDATE_CHECK_URL") != nullptr;
+    if (!url.startsWith("https://")) url = "https://randomplanet.com/#sonobus-rp-hub";
+    if (!zip.url.startsWith("https://") && !testFeed) zip = HubUpdateZip();
    #if SONOBUS_HUB_ACCESSIBLE
     // A release without this system's hub (its build failed, or it's still being added) is not an update for it
     const bool available = me.isNotEmpty() && buildIsNewer(me, latest) && zip.url.isNotEmpty();
@@ -192,16 +200,19 @@ static juce::Result downloadAndCheck(const HubUpdateZip& zip, const juce::File& 
     }
    #endif
     if (zip.size > 0 && dest.getSize() != zip.size) return R::fail("Download size mismatch");
-    if (zip.sha256.isNotEmpty()) {
+    if (zip.sha256.trim().isNotEmpty()) {
         if (!progress("Verifying download...")) return R::fail("Cancelled");
+        // The whole checksum, computed here: 64 hex characters, compared in full.
+        const juce::String want = zip.sha256.trim().toLowerCase();
+        if (want.length() != 64 || !want.containsOnly("0123456789abcdef")) return R::fail("The update's checksum is not valid");
        #if JUCE_WINDOWS
         juce::ignoreUnused(shaTool);
-        if (!juce::SHA256(dest).toHexString().equalsIgnoreCase(zip.sha256.trim())) return R::fail("Download checksum mismatch");
+        if (juce::SHA256(dest).toHexString().toLowerCase() != want) return R::fail("Download checksum mismatch");
        #else
         int rc = 0;
         shaTool.add(dest.getFullPathName());
-        const auto line = runTool(shaTool, rc);
-        if (rc != 0 || !line.startsWithIgnoreCase(zip.sha256.trim())) return R::fail("Download checksum mismatch");
+        const auto line = runTool(shaTool, rc);   // "<64 hex>  <file>"
+        if (rc != 0 || line.trim().upToFirstOccurrenceOf(" ", false, false).toLowerCase() != want) return R::fail("Download checksum mismatch");
        #endif
     }
     return R::ok();
@@ -255,6 +266,7 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
     using R = juce::Result;
 #if JUCE_MAC
     if (!hubCanUpdateInPlace()) return R::fail("This copy of the hub cannot update itself. Use the installer instead.");
+    if (zip.sha256.trim().isEmpty()) return R::fail("The update has no checksum");
     const auto current = currentBundle();
     const auto parent = current.getParentDirectory();
     const auto work = parent.getChildFile(".sbrp-hub-update");
@@ -285,8 +297,11 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
     // trusts is the checksum GitHub gives for the fork's release, so that checksum is required.
     if (zip.sha256.isEmpty()) return R::fail("The update has no checksum");
    #else
-    const auto info = runTool({ "/usr/bin/codesign", "-dv", "--verbose=2", staged.getFullPathName() }, rc);
-    if (!info.contains(juce::String("TeamIdentifier=") + kTeamId)) return R::fail("Not signed by Random Planet");
+    // codesign itself decides whose signature it is (a Developer ID of this team); nothing is read from its text
+    runTool({ "/usr/bin/codesign", "--verify", "--deep", "--strict",
+              ("-R=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"" + juce::String(kTeamId) + "\""),
+              staged.getFullPathName() }, rc);
+    if (rc != 0) return R::fail("Not signed by Random Planet");
     const auto gate = runTool({ "/usr/sbin/spctl", "-a", "-t", "exec", "-vv", staged.getFullPathName() }, rc);
     const char* allow = std::getenv("SB_UPDATE_ALLOW_UNNOTARIZED");   // test only: dev builds are signed but not notarized
     if ((rc != 0 || !gate.contains("accepted")) && !(allow && allow[0] == '1')) return R::fail("Notarization check failed");
@@ -309,7 +324,7 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
 #elif JUCE_LINUX
     if (!hubCanUpdateInPlace()) return R::fail("This copy of the hub cannot update itself. Use the installer instead.");
     // Linux packages carry no signature, so the checksum from the update server is mandatory.
-    if (zip.sha256.isEmpty()) return R::fail("The update has no checksum");
+    if (zip.sha256.trim().isEmpty()) return R::fail("The update has no checksum");
     const auto current = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
     const auto parent = current.getParentDirectory();
     const auto work = parent.getChildFile(".sbrp-hub-update");
@@ -322,7 +337,8 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
 
     int rc = 0;
     if (!progress("Unpacking...")) return R::fail("Cancelled");
-    runTool({ "/bin/tar", "-xzf", package.getFullPathName(), "-C", work.getFullPathName() }, rc);
+    // Files belong to the user the hub runs as (root), whatever owner the package names.
+    runTool({ "/bin/tar", "--no-same-owner", "--no-same-permissions", "-xzf", package.getFullPathName(), "-C", work.getFullPathName() }, rc);
     if (rc != 0) return R::fail("Unpack failed");
     // The package also carries the hub under its former name, for hubs that still look for it there.
     juce::File staged;
@@ -335,6 +351,7 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
         if (staged.existsAsFile()) break;
     }
     if (!staged.existsAsFile()) return R::fail("No hub in the download");
+    ::chmod(staged.getFullPathName().toRawUTF8(), 0755);   // the hub's user owns it (see the unpack), everyone may run it
 
     // The new binary must run here before the installed copy is touched.
     if (!progress("Checking the new hub...")) return R::fail("Cancelled");
@@ -356,7 +373,7 @@ static juce::Result installUpdate(const HubUpdateZip& zip, const std::function<b
 #elif JUCE_WINDOWS
     if (!hubCanUpdateInPlace()) return R::fail("This copy of the hub cannot update itself (its folder is not writable). Download the new zip instead.");
     // The package carries no signature, so the checksum from the update server is mandatory.
-    if (zip.sha256.isEmpty()) return R::fail("The update has no checksum");
+    if (zip.sha256.trim().isEmpty()) return R::fail("The update has no checksum");
     const auto current = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
     const auto parent = current.getParentDirectory();
     const auto work = parent.getChildFile(".sbrp-hub-update");
