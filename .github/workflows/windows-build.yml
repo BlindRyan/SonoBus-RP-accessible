@@ -2,8 +2,10 @@ name: Windows build
 
 # Builds the accessible SonoBus RP player and SonoBus RP Hub for Windows (64-bit), and SonoBus RP Hub for Mac
 # (universal: Apple silicon and Intel).
-# Every build is kept as a download on the run's page. A build of the "accessibility" branch is
-# also published as a release: the accessible build's update check offers the newest release.
+# A build of the "accessibility" branch is published as a release: the accessible build's update check offers the
+# newest release. A build of a branch whose name starts with "test-" is published as a pre-release, to try first:
+# neither the update check nor the .../releases/latest links ever offer one. Other branches are only built.
+# The files go straight onto the release, not into Actions artifacts: those count against the account's storage.
 # If a build fails, GitHub emails the repository owner (the usual "failed workflow" notice).
 on:
   push:
@@ -76,11 +78,6 @@ jobs:
           Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
           Get-ChildItem -Recurse $out | Select-Object -First 12 FullName
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SonoBus-RP-Accessible-VST3-Windows
-          path: SonoBus-RP-Accessible-VST3-Windows.zip
-
       # The updater finds its own build stamp inside the program; refuse to publish a build without it.
       - name: Check the build stamp is in the program
         shell: pwsh
@@ -122,11 +119,6 @@ jobs:
           foreach ($n in @("main", "soundboard", "settings")) { Write-Host "===== Tab stops: $n"; Get-Content (Join-Path $dir "$n.txt") -ErrorAction SilentlyContinue }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SonoBus-RP-Accessible-Windows
-          path: SonoBus-RP-Accessible-Windows.zip
-
       # The hub's update check compares its build stamp with the newest release's.
       - name: Check the build stamp is in the hub
         shell: pwsh
@@ -146,10 +138,39 @@ jobs:
           Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
           Get-ChildItem $out
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SonoBus-RP-Hub-Accessible-Windows
-          path: SonoBus-RP-Hub-Accessible-Windows.zip
+      # Published as soon as the Windows files are built; the Mac hub adds its zip to the same release when it's ready
+      # (Mac runners can wait in a queue), so it never holds the Windows release back.
+      #
+      # The update check looks for a release whose tag is the build stamp and an asset named
+      # sonobus-<stamp>-win.zip; the first line of the notes names the version. The same zip is also
+      # attached as SonoBus-RP-Accessible-Windows.zip, so .../releases/latest/download/ always works.
+      - name: Publish the release
+        if: github.ref == 'refs/heads/accessibility' || startsWith(github.ref, 'refs/heads/test-')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $stamp = "${{ needs.stamp.outputs.stamp }}"
+          $ver = "${{ needs.stamp.outputs.version }}"
+          Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
+          $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Accessible-VST3-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
+          $notes = @"
+          SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
+
+          This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ needs.stamp.outputs.commit }}).
+          To install: unzip it and run the program inside. SonoBus-RP-Accessible-VST3-Windows.zip is the VST3 plugin for REAPER and other recording programs: close them, unzip it and copy the SonoBus RP.vst3 folder to C:\Program Files\Common Files\VST3, replacing the old one. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. SonoBus-RP-Hub-Accessible-Mac.zip is the accessible SonoBus RP Hub for Mac (VoiceOver): unzip it and move SonoBus RP Hub to Applications. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
+          "@
+          $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
+          $title = "SonoBus RP $ver accessible (build $stamp)"
+          $kind = @()
+          if ("${{ github.ref_name }}" -ne "accessibility") {
+            $title = "TEST VERSION: $title"
+            $notes = "This is a test version, to try before it is released. It is not offered as an update.`n`n$notes"
+            $kind = @("--prerelease", "--latest=false")
+          }
+          gh release create $stamp @files @kind --target "${{ github.sha }}" --title $title --notes "$notes"
+          if ($LASTEXITCODE -ne 0) { throw "The release could not be published" }
 
   mac-hub:
     needs: stamp
@@ -197,14 +218,9 @@ jobs:
           kill $pid 2>/dev/null || true
           cat focuswalk.txt || tail -30 hubrun.log
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SonoBus-RP-Hub-Accessible-Mac
-          path: SonoBus-RP-Hub-Accessible-Mac.zip
-
       # Adds the Mac hub to this build's release once the Windows job has published it (up to 40 minutes).
       - name: Add to the release
-        if: github.ref == 'refs/heads/accessibility'
+        if: github.ref == 'refs/heads/accessibility' || startsWith(github.ref, 'refs/heads/test-')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -212,39 +228,3 @@ jobs:
           stamp="${{ needs.stamp.outputs.stamp }}"
           for i in $(seq 1 80); do gh release view "$stamp" > /dev/null 2>&1 && break; sleep 30; done
           gh release upload "$stamp" SonoBus-RP-Hub-Accessible-Mac.zip --clobber
-
-  # The Windows files are published as soon as they're built; the Mac hub adds its zip to the same release
-  # when it's ready (Mac runners can wait in a queue), so it never holds the Windows release back.
-  release:
-    needs: [stamp, windows]
-    if: github.ref == 'refs/heads/accessibility'
-    runs-on: windows-2022
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: SonoBus-RP-*-Windows
-          merge-multiple: true
-
-      # The update check looks for a release whose tag is the build stamp and an asset named
-      # sonobus-<stamp>-win.zip; the first line of the notes names the version. The same zip is also
-      # attached as SonoBus-RP-Accessible-Windows.zip, so .../releases/latest/download/ always works.
-      - name: Publish the release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          Get-ChildItem
-          $stamp = "${{ needs.stamp.outputs.stamp }}"
-          $ver = "${{ needs.stamp.outputs.version }}"
-          Copy-Item SonoBus-RP-Accessible-Windows.zip "sonobus-$stamp-win.zip"
-          $files = @("sonobus-$stamp-win.zip", "SonoBus-RP-Accessible-Windows.zip", "SonoBus-RP-Accessible-VST3-Windows.zip", "SonoBus-RP-Hub-Accessible-Windows.zip")
-          $notes = @"
-          SonoBus RP $($ver): accessible build for screen readers (JAWS, NVDA, Narrator)
-
-          This is SonoBus RP $ver from Random Planet with the screen reader changes added, build $stamp (commit ${{ needs.stamp.outputs.commit }}).
-          To install: unzip it and run the program inside. SonoBus-RP-Accessible-VST3-Windows.zip is the VST3 plugin for REAPER and other recording programs: close them, unzip it and copy the SonoBus RP.vst3 folder to C:\Program Files\Common Files\VST3, replacing the old one. SonoBus-RP-Hub-Accessible-Windows.zip is the accessible SonoBus RP Hub (the server), the same way. SonoBus-RP-Hub-Accessible-Mac.zip is the accessible SonoBus RP Hub for Mac (VoiceOver): unzip it and move SonoBus RP Hub to Applications. What's new in SonoBus RP itself is on https://github.com/RandomPlanet-com/SonoBus-RP/blob/main/CHANGELOG.md
-          "@
-          $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
-          gh release create $stamp @files --target "${{ github.sha }}" --title "SonoBus RP $ver accessible (build $stamp)" --notes "$notes"
-
