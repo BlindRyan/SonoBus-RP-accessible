@@ -5,6 +5,7 @@
 #include "SonobusHubServer.h"
 #include "SonobusHubMixControl.h"
 #include "SonobusHubLayout.h"   
+#include "SonobusHubLoginLimit.h"
 #include "SonobusHubSettings.h"
 #include "SbTxHold.h"
 #include "aoo/aoo_pcm.h"
@@ -864,13 +865,27 @@ bool hub_stun_public_ipv4(const char* host, int port, int timeoutMs, std::string
 
 } // namespace
 
+static int64_t hub_steady_ms() {
+    return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+extern "C" void aoo_sb_set_hub_public(const char* ip, int port);
+// While the public address is not known: how long after a start or a network change outside players are only sent
+// away to try again (the player does so by itself). After that they are told why they cannot join.
+static constexpr int64_t kPublicQuietMs = 120000;
+
 // Fill mAdvertisedLanHost / mAdvertisedPublicHost(+Port) for this start().
 // Only acts when the hub's own client reaches the signaling server over loopback; a script launch
 // that dials the public IP (or an external server) keeps the library's NAT-observed values.
 void SonobusHubServer::resolveAdvertisedAddresses(const std::string& aooServerHost) {
-    mAdvertisedPublicHost.clear();
-    mAdvertisedPublicPort = 0;
+    { std::lock_guard<std::mutex> l(mPublicMutex); mAdvertisedPublicHost.clear(); mAdvertisedPublicPort = 0; mPublicIp.clear(); }
     mPublicUnknown.store(false);
+    mPublicLookup.reset();
+    mPublicByName = mPublicSaid = false;
+    mPublicTries = 0;
+    mPublicAskMs = 0;   // no server thread yet
+    mPublicLanGen = mLanGen.load();
+    mPublicNextMs = hub_steady_ms() + 5000;
+    mPublicQuietUntilMs.store(hub_steady_ms() + kPublicQuietMs);
     if (!hub_host_is_loopback(aooServerHost)) {
         std::cout << "[HUB] Advertised addresses: signaling via " << aooServerHost
                   << " — using the server's observed public address and this connection's local address (no override)\n";
@@ -885,32 +900,138 @@ void SonobusHubServer::resolveAdvertisedAddresses(const std::string& aooServerHo
         if (const std::string adapter = hub_adapter_text(lanHost); !adapter.empty())
             std::cout << "[HUB] Network adapter: " + adapter + (adapter.rfind("Wi-Fi", 0) == 0 ? " - a hub belongs on a network cable" : "") + "\n";
     }
-    if (!mPublicAddressHost.empty()) {
-        std::cout << "[HUB] Advertised public address: " << mPublicAddressHost << " (settings: public_address)\n";
-        return;   // explicit setting wins; applied via set_self_public_address below
-    }
-    static const struct { const char* host; int port; } kStun[] = {
-        { "stun.l.google.com", 19302 }, { "stun.cloudflare.com", 3478 },
-    };
-    // Three rounds, a second apart: a network that is still coming up gets a few seconds.
-    for (int round = 0; round < 3; ++round) {
-        if (round > 0) std::this_thread::sleep_for(std::chrono::seconds(1));
-        for (auto& srv : kStun) {
-            std::string ip, err;
-            if (hub_stun_public_ipv4(srv.host, srv.port, 800, ip, err)) {
-                mAdvertisedPublicHost = ip;
-                mAdvertisedPublicPort = mLocalPort;   // the router's forward of the hub UDP port (same port as LAN)
-                std::cout << "[HUB] Advertised public address: " << ip << ":" << mLocalPort
-                          << " (STUN " << srv.host << ")\n";
-                return;
+    if (!mPublicAddressHost.empty()) std::cout << "[HUB] Advertised public address: " << mPublicAddressHost << " (settings: public_address)\n";
+    // Three rounds, a second apart: a network that is still coming up gets a few seconds. A resolver that does not
+    // answer must not hold the stage up for the players on this network: the watch thread takes over (publicTick).
+    publicLookup(3, true);
+    for (int i = 0; i < 160 && !publicTake(true); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (mPublicLookup) publicFailed("no answer yet");
+}
+
+// An address players on other computers can use: not this computer's own, not unspecified, self-assigned or multicast.
+static bool hub_public_usable(uint32_t ip) {
+    return (ip >> 24) != 0 && (ip >> 24) != 127 && (ip >> 16) != 0xA9FE && (ip >> 28) < 0xE;
+}
+
+// Start a look for the address outside players are given: the public_address setting, else (withStun) what a STUN
+// server sees. On a thread of its own that touches nothing of the hub, because a resolver can block for a long time.
+void SonobusHubServer::publicLookup(int rounds, bool withStun) {
+    auto job = std::make_shared<PublicLookup>();
+    mPublicLookup = job;
+    std::thread([job, rounds, withStun, name = mPublicAddressHost]() {
+        static const struct { const char* host; int port; } kStun[] = {
+            { "stun.l.google.com", 19302 }, { "stun.cloudflare.com", 3478 },
+        };
+        std::vector<std::string> ips;
+        std::string via, why;
+        bool byName = false;
+        for (int round = 0; round < rounds && ips.empty(); ++round) {
+            if (round > 0) std::this_thread::sleep_for(std::chrono::seconds(1));
+            why.clear();
+            if (!name.empty()) {
+                struct addrinfo hints {}; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+                struct addrinfo* res = nullptr;
+                const int rc = getaddrinfo(name.c_str(), nullptr, &hints, &res);
+                why = rc != 0 ? gai_strerror(rc) : "no address";
+                for (auto* r = rc == 0 ? res : nullptr; r; r = r->ai_next) {
+                    char numeric[INET_ADDRSTRLEN] = {};
+                    const struct in_addr ip = ((struct sockaddr_in*)r->ai_addr)->sin_addr;
+                    if (!inet_ntop(AF_INET, &ip, numeric, sizeof(numeric))) continue;
+                    if (hub_public_usable(ntohl(ip.s_addr))) ips.push_back(numeric);
+                    else why = std::string("it points to ") + numeric + ", which no other computer can use";
+                }
+                if (rc == 0 && res) freeaddrinfo(res);
+                byName = !ips.empty();
             }
-            std::cerr << "[HUB] STUN " << srv.host << ":" << srv.port << " failed: " << err << "\n";
+            for (size_t k = 0; withStun && ips.empty() && k < sizeof(kStun) / sizeof(kStun[0]); ++k) {
+                std::string ip, err;
+                struct in_addr a {};
+                if (hub_stun_public_ipv4(kStun[k].host, kStun[k].port, 800, ip, err) && inet_pton(AF_INET, ip.c_str(), &a) == 1
+                    && hub_public_usable(ntohl(a.s_addr))) { ips.push_back(ip); via = std::string("STUN ") + kStun[k].host; }
+                else if (name.empty()) why += (why.empty() ? "" : "; ") + std::string("STUN ") + kStun[k].host + ": " + err;
+            }
         }
+        std::lock_guard<std::mutex> l(job->m);
+        job->ips = std::move(ips); job->via = std::move(via); job->why = std::move(why); job->byName = byName;
+        job->done = true;
+    }).detach();
+}
+
+// Take the result of a finished look; false while it still runs. start() first, then only the watch thread.
+bool SonobusHubServer::publicTake(bool atStart) {
+    if (!mPublicLookup) return true;
+    std::vector<std::string> ips;
+    std::string via, why;
+    bool byName = false;
+    {
+        std::lock_guard<std::mutex> l(mPublicLookup->m);
+        if (!mPublicLookup->done) return false;
+        ips = mPublicLookup->ips; via = mPublicLookup->via; why = mPublicLookup->why; byName = mPublicLookup->byName;
     }
+    mPublicLookup.reset();
+    if (mPublicByName && !byName) return true;   // a later look at a name that failed: its last address stays
+    if (ips.empty()) { publicFailed(why); mPublicFails.fetch_add(1); return true; }
+    const std::string was = publicIp();
+    // A name with several addresses keeps the one in use for as long as it is among them.
+    const std::string ip = std::find(ips.begin(), ips.end(), was) != ips.end() ? was : ips.front();
+    const bool named = !mPublicAddressHost.empty();
+    const int port = named && mPublicAddressPort > 0 ? mPublicAddressPort : mLocalPort;   // the router's forward of the hub UDP port
+    const bool nameFound = byName && !mPublicByName;
+    mPublicByName = byName;
+    {
+        std::lock_guard<std::mutex> l(mPublicMutex);
+        mPublicIp = ip;
+        if (!named) { mAdvertisedPublicHost = ip; mAdvertisedPublicPort = port; }
+    }
+    mPublicUnknown.store(false);
+    if (atStart) {
+        if (!named) std::cout << "[HUB] Advertised public address: " << ip << ":" << port << " (" << via << ")\n";
+    } else if (ip != was) {
+        if (mRunLocalServer) aoo_sb_set_hub_public(ip.c_str(), port);
+        refreshGatewayAndHint(false);
+        mPortCheckRequested.store(true, std::memory_order_relaxed);
+        std::cout << "[HUB-PUBLIC] public address found: " << ip << ":" << port << " (" << (byName ? mPublicAddressHost : via) << ")"
+                  << (was.empty() ? "" : ", was " + was) << ". Players who join from now on are given it" << std::endl;
+    } else if (nameFound) {
+        std::cout << "[HUB-PUBLIC] public_address '" << mPublicAddressHost << "' is found now: " << ip << ", as before" << std::endl;
+    }
+    if (named && !byName && !mPublicSaid) {
+        mPublicSaid = true;
+        std::cerr << "[HUB-PUBLIC] WARNING: public_address '" << mPublicAddressHost << "' cannot be looked up (" << why << "). Players outside this "
+                     "network are given " << ip << " (" << via << ") until it can; the hub keeps trying" << std::endl;
+    }
+    return true;
+}
+
+void SonobusHubServer::publicFailed(const std::string& why) {
+    if (!publicIp().empty()) return;
     mPublicUnknown.store(true);
-    std::cerr << "[HUB] WARNING: public address unknown. Players outside this network are refused until it is known "
-                 "(they could only be given 127.0.0.1). Check the internet connection and restart the hub, or set "
-                 "'Public address' in Settings (public_address).\n";
+    if (mPublicSaid) return;
+    mPublicSaid = true;
+    std::cerr << "[HUB-PUBLIC] WARNING: public address unknown: "
+              << (mPublicAddressHost.empty() ? std::string("no answer from outside") : "public_address '" + mPublicAddressHost + "' cannot be looked up")
+              << " (" << why << "). Players outside this network cannot join until it is known; the hub keeps trying. "
+                 "Check the internet connection" << (mPublicAddressHost.empty() ? ", or set 'Public address' in Settings (public_address)" : "") << std::endl;
+}
+
+// Watch thread, five times a second. While the address is not known: a look every 5 s for two minutes, then every
+// 30 s, and at once when the network changes. A name that was found is looked up again every 5 minutes (its address can move).
+void SonobusHubServer::publicTick() {
+    if (!publicTake(false)) return;
+    struct in_addr a {};
+    const bool isName = !mPublicAddressHost.empty() && inet_pton(AF_INET, mPublicAddressHost.c_str(), &a) != 1;
+    const bool open = isName ? !mPublicByName : mPublicUnknown.load();
+    const int64_t now = hub_steady_ms();
+    // A player from outside is here, so the network is up: look now, not at the next turn.
+    if (mPublicAsked.exchange(false) && open && now - mPublicLastMs >= 1000) { lanRefresh("a player joined"); mPublicNextMs = now; }
+    if (const int gen = mLanGen.load(); gen != mPublicLanGen) {
+        mPublicLanGen = gen;
+        if (open) { mPublicTries = 0; mPublicNextMs = now; mPublicQuietUntilMs.store(now + kPublicQuietMs); }
+    }
+    if ((!open && !isName) || now < mPublicNextMs) return;
+    mPublicLastMs = now;
+    mPublicNextMs = now + (!open ? 300000 : mPublicTries++ < 24 ? 5000 : 30000);
+    publicLookup(1, mPublicUnknown.load());
 }
 
 // Port check.
@@ -924,6 +1045,7 @@ void SonobusHubServer::resolveAdvertisedAddresses(const std::string& aooServerHo
 // (aoo server hook). Control path only. Runs at start; re-runs every 5 minutes until every port passes.
 extern "C" uint32_t aoo_sb_fwprobe_server_hits();
 extern "C" void aoo_sb_set_group_policy(const char* name, const char* pwd);   
+extern "C" void aoo_sb_set_hub_member(const char* name, const char* pwd);
 
 static bool hub_resolve_ipv4(const std::string& host, struct in_addr& out) {
     if (inet_pton(AF_INET, host.c_str(), &out) == 1) return true;
@@ -966,7 +1088,7 @@ bool SonobusHubServer::portCheckViaHelper(std::string& text, int& state, bool& a
         text = "Port check: the port checker could not be resolved"; state = 2; return false;   // Never show the checker's address
     }
     // This hub IS the checker (same public IP): a self-probe would only test the router's hairpin.
-    const std::string ourPublic = !mPublicAddressHost.empty() ? mPublicAddressHost : mAdvertisedPublicHost;
+    const std::string ourPublic = publicIp();
     struct in_addr ourIp {};
     if (!ourPublic.empty() && hub_resolve_ipv4(ourPublic, ourIp) && ourIp.s_addr == helperIp.s_addr) {
         text = "Port check: this hub is the port checker for others"; state = 3; answered = true; return true;   
@@ -1272,6 +1394,7 @@ void SonobusHubServer::handlePortProbeRequest(const struct sockaddr_storage* src
 extern "C" void aoo_sb_set_fwprobe_req_handler(void (*fn)(const char*, int, const struct sockaddr*, int, int));
 extern "C" void aoo_sb_set_join_gate(int (*fn)(const char*, const char*, int, char*, int));
 extern "C" void aoo_sb_set_same_player(int (*fn)(const char*, const char*));
+extern "C" void aoo_sb_set_password_limit(int (*fn)(const char*, const char*, int));
 extern "C" void aoo_sb_set_stage_max_players(int n);
 extern "C" void aoo_sb_set_stage_max_channels(int n);
 extern "C" void aoo_sb_set_lan_hint(const char* gatewayIp, const char* publicIp, const char* lanHost, int lanPort);
@@ -1283,6 +1406,7 @@ static std::atomic<SonobusHubServer*> g_hubForJoinGate{nullptr};
 static int hub_join_gate(const char* ip, const char* user, int others, char* why, int whylen) {
     SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire);
     if (!hub) return 1;
+    if (hub->joinMustWait(ip ? ip : "")) return 2;
     const std::string r = hub->stageJoinRefusal(ip ? ip : "", user ? user : "", others);
     if (r.empty()) return 1;
     std::snprintf(why, (size_t)whylen, "%s", r.c_str());
@@ -1300,11 +1424,45 @@ static std::string hub_plain_ip(std::string ip) {   // "::ffff:1.2.3.4" and "1.2
 }
 // Connection/security log (see SonobusHubServer::connLog)
 extern "C" void aoo_sb_set_conn_event_handler(void (*fn)(const char*, const char*, const char*, const char*, const char*));
-static void hub_conn_event_from_server(const char* kind, const char* addr, const char* user, const char* group, const char* detail) {
-    SonobusHubServer::connLog(kind, addr ? addr : "", user ? user : "", group ? group : "", detail ? detail : "",
-                              std::strcmp(kind, "bad-message") == 0 || std::strcmp(kind, "tcp-connect") == 0);
-    if (SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire))
-        hub->noteServerConnEvent(kind ? kind : "", addr ? addr : "", user ? user : "");
+static void hub_conn_event_from_server(const char* kindIn, const char* addr, const char* user, const char* group, const char* detailIn) {
+    const std::string kind = kindIn ? kindIn : "";
+    std::string detail = detailIn ? detailIn : "";
+    SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire);
+    const bool joined = hub && hub->noteServerConnEvent(kind, addr ? addr : "", user ? user : "");
+    // What happens to players on the stage is always logged. Of the rest, which anyone who reaches the port can
+    // cause, a burst of each kind is, then one line every 10 s with the number left out. Server thread only.
+    if (!joined && kind != "kicked") {
+        struct Bucket { double left = 40.0; long long atMs = 0; int skipped = 0; };
+        static std::map<std::string, Bucket> buckets;
+        Bucket& b = buckets[kind];
+        const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        b.left = (std::min)(40.0, b.left + (double) (nowMs - b.atMs) / 10000.0);
+        b.atMs = nowMs;
+        if (b.left < 1.0) { ++b.skipped; return; }
+        b.left -= 1.0;
+        if (b.skipped > 0) detail += (detail.empty() ? "(" : " (") + std::to_string(b.skipped) + " more like this not shown)";
+        b.skipped = 0;
+    }
+    SonobusHubServer::connLog(kind.c_str(), addr ? addr : "", user ? user : "", group ? group : "", detail);
+}
+// Wrong stage passwords, counted like the web page's. Called on the connection server's thread only.
+static HubLoginLimit g_stagePasswordLimit;
+static int hub_password_limit(const char* ipText, const char* password, int what) {
+    struct in_addr a {};
+    const std::string ip = hub_plain_ip(ipText ? ipText : "");
+    if (inet_pton(AF_INET, ip.c_str(), &a) != 1) return 0;
+    const uint32_t from = (uint32_t) a.s_addr;
+    const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (what < 0) return g_stagePasswordLimit.blockedForMs(from, nowMs) > 0 ? 1 : 0;
+    if (what > 0) { g_stagePasswordLimit.right(from); return 0; }
+    int where = HubLoginLimit::locality(from);
+    if (where == 2) return 0;
+    SonobusHubServer* hub = g_hubForJoinGate.load(std::memory_order_acquire);
+    if (where == 0 && hub && hub->isSitePublicAddress(ip)) where = 1;   // the hub's own network, through its router
+    const int most = HubLoginLimit::maxWrong(where == 1);
+    if (g_stagePasswordLimit.wrong(from, nowMs, std::hash<std::string>()(password ? password : ""), where == 1) >= most)
+        hub_conn_event_from_server("password-limit", ip.c_str(), "", "", (std::to_string(most) + " different wrong stage passwords within 15 minutes: joining is refused for this address for 15 minutes").c_str());
+    return 0;
 }
 
 // "1.2.3.4:5678" or "::ffff:1.2.3.4:5678" -> "1.2.3.4"
@@ -1317,11 +1475,17 @@ static std::string hub_ip_of_endpoint(const std::string& endpoint) {
 
 // Who is joined to the stage, and from which address, as the built-in server saw the connection (TCP, after the
 // login and the stage password). Control path: one map under a leaf lock.
-void SonobusHubServer::noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user) {
-    if (user.empty()) return;
+// True when the event is about a player on the stage.
+bool SonobusHubServer::noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user) {
+    if (user.empty()) return false;
     std::lock_guard<std::mutex> l(mJoinedMutex);
-    if (kind == "join") { if (mJoinedIp.size() > 4096) mJoinedIp.clear(); mJoinedIp[user] = hub_ip_of_endpoint(addr); }
-    else if (kind == "leave" || kind == "disconnect" || kind == "kicked") mJoinedIp.erase(user);
+    if (kind == "join") { if (mJoinedIp.size() > 4096) mJoinedIp.clear(); mJoinedIp[user] = hub_ip_of_endpoint(addr); return true; }
+    if (kind == "leave" || kind == "disconnect" || kind == "kicked") return mJoinedIp.erase(user) > 0;
+    return false;
+}
+bool SonobusHubServer::isSitePublicAddress(const std::string& ip) {
+    std::lock_guard<std::mutex> hl(mHairpinMutex);
+    return !mHairpinPublicIp.empty() && ip == mHairpinPublicIp;
 }
 
 // A packet that names a player may only stand for that player when the player is joined to the stage and the packet
@@ -2170,8 +2334,14 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     // and those listeners would stay deaf. Binding first means clients cannot reconnect until this
     // process owns the port: their reconnect timer retries 1 s later, and the first feedreq they send
     // lands on a socket we are reading.
+    std::string hubMemberPwd;   // new at every start; the hub's own client logs in with it
     if (mRunLocalServer) {
         int32_t err = 0;
+        {
+            std::random_device rd;
+            for (int i = 0; i < 4; ++i) hubMemberPwd += std::to_string(rd()) + "-";
+            aoo_sb_set_hub_member(username.c_str(), hubMemberPwd.c_str());
+        }
         // The built-in server serves only this hub's group, with this hub's password,
         // from before the first player can connect (see aoo server get_group).
         aoo_sb_set_group_policy(groupName.c_str(), groupPassword.c_str());
@@ -2207,8 +2377,13 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         // must meet the removals and the stage limit too
         g_hubForJoinGate.store(this, std::memory_order_release);
         aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
+        g_stagePasswordLimit.clear();   // the server's thread is not running yet
+        aoo_sb_set_password_limit(&hub_password_limit);
         aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
         aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
+        // So is the record of who joined from where: a player can join before the hub's own member does
+        { std::lock_guard<std::mutex> l(mJoinedMutex); mJoinedIp.clear(); }
+        aoo_sb_set_conn_event_handler(&hub_conn_event_from_server);
         mServerThread = std::make_unique<std::thread>([this]() {
             std::cout << "[HUB] Local AOO signaling server running on port " << mLocalServerPort << "\n";
             mAooServer->run();
@@ -2240,31 +2415,17 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         return false;
     }
 
-    if (!mPublicAddressHost.empty()) {
-        // public_address may be a domain (the group link shows it as typed), but what goes on the wire must
-        // be numeric: players parse the advertised address with inet_addr(), so a name becomes 255.255.255.255
-        // and no WAN player can reach the hub's audio port. Resolve here, once per hub start.
-        std::string advHost;
-        struct in_addr advIp {};
-        if (hub_resolve_ipv4(mPublicAddressHost, advIp)) {
-            char numeric[INET_ADDRSTRLEN] = {};
-            if (inet_ntop(AF_INET, &advIp, numeric, sizeof(numeric))) advHost = numeric;
-        }
-        if (advHost.empty()) {   // DNS down at start: fall back to the STUN-derived address, else the server's NAT-observed source
-            advHost = mAdvertisedPublicHost;
-            std::cerr << "[HUB] public_address '" << mPublicAddressHost << "' did not resolve; "
-                      << (advHost.empty() ? std::string("using the server's observed address") : "using " + advHost) << "\n";
-        }
-        if (!advHost.empty()) {
-            mClient->set_self_public_address(advHost.c_str(), mPublicAddressPort);
+    // public_address may be a domain (the group link shows it as typed), but what goes on the wire must be numeric:
+    // players parse the advertised address with inet_addr(). Not known yet = no override; outside players are kept
+    // out until it is (stageJoinRefusal), and the server never hands out this computer's own 127.0.0.1.
+    if (const std::string ip = publicIp(); !ip.empty()) {
+        const bool named = !mPublicAddressHost.empty();
+        mClient->set_self_public_address(ip.c_str(), named ? mPublicAddressPort : mLocalPort);
+        if (named)
             std::cout << "[HUB] Advertising public address override: "
-                      << advHost << (advHost != mPublicAddressHost ? " (" + mPublicAddressHost + ")" : std::string())
+                      << ip << (ip != mPublicAddressHost ? " (" + mPublicAddressHost + ")" : std::string())
                       << ":" << (mPublicAddressPort > 0 ? std::to_string(mPublicAddressPort) : std::string("(auto)"))
                       << " (override AOO server's NAT-observed source)\n";
-        }
-    } else if (!mAdvertisedPublicHost.empty()) {
-        // STUN-derived WAN address (see resolveAdvertisedAddresses)
-        mClient->set_self_public_address(mAdvertisedPublicHost.c_str(), mAdvertisedPublicPort);
     }
     if (const std::string lanHost = advertisedLanHost(); !lanHost.empty())
         mClient->set_self_local_address(lanHost.c_str(), mLocalPort);   // Loopback signaling -> LAN address in LOGIN
@@ -2352,7 +2513,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
 
     // Connect to AOO server
     std::cout << "[HUB] Connecting to AOO server " << aooServerHost << ":" << aooServerPort << " as '" << username << "'\n";
-    mClient->connect(aooServerHost.c_str(), aooServerPort, username.c_str(), "");
+    mClient->connect(aooServerHost.c_str(), aooServerPort, username.c_str(), hubMemberPwd.c_str());
 
     // Wait for connection
     for (int i = 0; i < 100 && !mConnected.load(); ++i) {
@@ -2389,7 +2550,9 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     std::cout << "[HUB] Joining group '" << groupName << "'\n";
     mClient->group_join(groupName.c_str(), groupPassword.c_str());
 
-    // Wait for group join
+    // Wait for group join. Players already on the stage can be announced before the answer or with it: their events
+    // are kept for the client event thread.
+    mEarlyPeerEvents.clear();
     for (int i = 0; i < 50 && !mGroupJoined.load(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (mClient->events_available()) {
@@ -2405,6 +2568,12 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
                             } else {
                                 std::cerr << "[HUB] Failed to join group: " << (e->errormsg ? e->errormsg : "unknown") << "\n";
                             }
+                        } else if (events[i]->type == AOONET_CLIENT_PEER_JOIN_EVENT || events[i]->type == AOONET_CLIENT_PEER_LEAVE_EVENT) {
+                            auto* e = (aoonet_client_peer_event*)events[i];
+                            if (e->result <= 0) continue;
+                            EarlyPeerEvent k; k.joined = e->type == AOONET_CLIENT_PEER_JOIN_EVENT; k.user = e->user; k.group = e->group;
+                            if (e->address && e->length > 0) memcpy(&k.addr, e->address, std::min<size_t>((size_t)e->length, sizeof(k.addr)));
+                            self->mEarlyPeerEvents.push_back(std::move(k));
                         }
                     }
                     return 1;
@@ -2419,8 +2588,7 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
         return false;
     }
 
-    // Start client event thread (handles peer join/leave events)
-    mClientEventThread = std::make_unique<std::thread>([this]() { clientRunThread(); });
+    sessionBegin(mGroupName, mGroupPassword);   // Recent sessions — the hub now serves this group
 
     // Start audio processing thread
     mAudioThread = std::make_unique<std::thread>([this]() { audioProcessThread(); });
@@ -2438,9 +2606,9 @@ bool SonobusHubServer::start(const std::string& aooServerHost, int aooServerPort
     aoo_sb_set_join_gate(&hub_join_gate); aoo_sb_set_same_player(&hub_same_player);
     aoo_sb_set_stage_max_players(stageSettings().maxPlayers);
     aoo_sb_set_stage_max_channels(stageSettings().maxChannels);
-    aoo_sb_set_conn_event_handler(&hub_conn_event_from_server);   // Connection log
 
-    sessionBegin(mGroupName, mGroupPassword);   // Recent sessions — the hub now serves this group
+    // Last: it takes in the players who were on the stage before the hub, and they need everything above
+    mClientEventThread = std::make_unique<std::thread>([this]() { clientRunThread(); });
 
     std::cout << "[HUB] Hub server running. Waiting for peers...\n";
     mStarted.store(true);
@@ -2475,7 +2643,7 @@ void SonobusHubServer::stop() {
     if (mLanWatchThread && mLanWatchThread->joinable()) mLanWatchThread->join();
     aoo_sb_set_fwprobe_req_handler(nullptr);
     aoo_sb_set_conn_event_handler(nullptr);
-    { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); }
+    { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); aoo_sb_set_password_limit(nullptr); }
     { SonobusHubServer* self = this; g_hubForJoinGate.compare_exchange_strong(self, nullptr); }
     if (mSendThread && mSendThread->joinable()) mSendThread->join();
     // Wake + join the pacer (its wait predicate checks mRunning).
@@ -2519,7 +2687,7 @@ void SonobusHubServer::stop() {
     // From here down runs for a never-started server too.
     // Nothing below the `mRunning = true` line of start() exists in that
     // case (no reader threads, no peers), so this is plain resource release.
-    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); } }   // a failed start set it
+    { SonobusHubServer* self = this; if (g_hubForJoinGate.compare_exchange_strong(self, nullptr)) { aoo_sb_set_join_gate(nullptr); aoo_sb_set_same_player(nullptr); aoo_sb_set_password_limit(nullptr); aoo_sb_set_conn_event_handler(nullptr); } }   // a failed start set it
     mClient.reset();   // no run thread ever started for it if !wasRunning
 
     if (mAooServer) mAooServer->quit();   // unblocks mAooServer->run() in mServerThread
@@ -2574,8 +2742,7 @@ SonobusHubServer::UiSnapshot SonobusHubServer::snapshotForUI() const {
     s.publicAddressHost = mPublicAddressHost;
     s.publicAddressPort = mPublicAddressPort;
     { std::lock_guard<std::mutex> l(mLanMutex); s.advertisedLanHost = mAdvertisedLanHost; s.lanSubnet = mLanShown; }
-    s.advertisedPublicHost = mAdvertisedPublicHost;
-    s.advertisedPublicPort = mAdvertisedPublicPort;
+    { std::lock_guard<std::mutex> l(mPublicMutex); s.advertisedPublicHost = mAdvertisedPublicHost; s.advertisedPublicPort = mAdvertisedPublicPort; }
     s.localUdpPort = mLocalPort;
     s.aooServerPort = mLocalServerPort;
     s.hubStartedAtMs = mHubStartedAtMs;
@@ -3197,6 +3364,7 @@ void SonobusHubServer::lanWatchThreadMain() {
     int quickLooks = 0;   // looks at the 2 s pace since the LAN was last settled
     while (mRunning.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        publicTick();
         const bool quick = !mLanSettled.load() && quickLooks < 60;   // two minutes, then the slow pace either way
         if (std::chrono::steady_clock::now() - last < std::chrono::seconds(quick ? 2 : 10)) continue;
         last = std::chrono::steady_clock::now();
@@ -3214,10 +3382,7 @@ void SonobusHubServer::refreshGatewayAndHint(bool atStart) {
     bool gwChanged = false;
     { std::lock_guard<std::mutex> l(mStageMutex); gwChanged = mGatewayIp != gw; mGatewayIp = gw; }
     {
-        std::string pub = mAdvertisedPublicHost;
-        struct in_addr pubIp {};
-        char numeric[INET_ADDRSTRLEN] = {};
-        if (!mPublicAddressHost.empty() && hub_resolve_ipv4(mPublicAddressHost, pubIp) && inet_ntop(AF_INET, &pubIp, numeric, sizeof(numeric))) pub = numeric;
+        const std::string pub = publicIp();
         std::lock_guard<std::mutex> hl(mHairpinMutex);
         mHairpinGatewayIp = gw;
         mHairpinPublicIp = pub;
@@ -3814,7 +3979,7 @@ HubPeer* SonobusHubServer::addPeer(int32_t peerId, const std::string& userName, 
             // Args 3+4 = the address players should share, so a group link does not go via go.sonobus.net with
             // the copier's LAN path: the public host (settings override, else STUN) + the AOO server port.
             // Older clients read the first two args only.
-            const std::string linkHost = !mPublicAddressHost.empty() ? mPublicAddressHost : mAdvertisedPublicHost;
+            const std::string linkHost = !mPublicAddressHost.empty() ? mPublicAddressHost : getAdvertisedPublicHost();
             omsg << osc::BeginMessage(SB_HXFULLMSG_HUBHELLO)
                  << mHubUserName.c_str()
                  << (int32_t)mLocalPort
@@ -7157,7 +7322,8 @@ void SonobusHubServer::statsWriterThread() {
                         // Split late gaps into moderate (hold < gap <= stall threshold) and stalls. A gap is late only when
                         // it is longer than the hold itself; counting gaps the hold absorbed would put commit and grow on the
                         // same edge, and normal variation would grow every link.
-                        auto bucketOf = [&](double ms) { return std::min(HubPeer::JitterStats::kGapBuckets - 1, std::max(0, (int) std::floor(ms))); };
+                        // A level on a whole millisecond (7 blocks less the margin = 3 ms) must read its own bucket, not the one below.
+                        auto bucketOf = [&](double ms) { return std::min(HubPeer::JitterStats::kGapBuckets - 1, std::max(0, (int) std::floor(ms + 1e-6))); };
                         const double stallMs = std::max(2.0 * p->abufCurrentMs, p->abufCurrentMs + kHoldStallExtraMs);
                         const uint32_t allLate  = (gw.total > 0) ? gw.above[bucketOf(p->abufCurrentMs)] : 0u;
                         const uint32_t uncoverableG = (gw.total > 0) ? gw.above[bucketOf(kHoldCeilMs)] : 0u;   // > ceiling = not growable
@@ -7829,10 +7995,40 @@ void SonobusHubServer::networkRecvThread() {
     std::cout << "[HUB] Network receive thread stopped.\n";
 }
 
+// Client event thread only (never the receive thread).
+void SonobusHubServer::peerJoined(const std::string& user, const std::string& group, void* sockaddr) {
+    std::cout << "[HUB] Peer joined: '" << user << "' in group '" << group << "'\n";
+    int32_t newId = mNextPeerId++;
+    lanLookBeforeJoin(sockaddr);
+    addPeer(newId, user, sockaddr);
+}
+void SonobusHubServer::peerLeft(const std::string& user) {
+    std::cout << "[HUB] Peer left: '" << user << "'\n";
+    // One removal path: resolve the id by name under a brief shared lock, then removePeer does erase,
+    // snapshot rebuild, invite purge, feed unlink (under the exclusive lock), listener join + feed
+    // teardown (outside it) and the retired-snapshot GC pass.
+    int32_t leavingId = -1;
+    {
+        std::shared_lock<std::shared_mutex> lock(mPeerMutex);
+        for (auto& p : mPeers) {
+            if (p && p->userName == user) { leavingId = p->id; break; }
+        }
+    }
+    if (leavingId >= 0) {
+        removePeer(leavingId);
+    } else {
+        std::cout << "[HUB] Peer left: '" << user << "' was not in the peer table (nothing to remove)\n";
+    }
+}
+
 // Runs the AOO client (TCP signaling with the AOO server)
 void SonobusHubServer::clientRunThread() {
     std::cout << "[HUB] Client run thread started.\n";
     int64_t lastForgetMs = 0;
+    for (auto& e : mEarlyPeerEvents) {   // from before this thread, in order
+        if (e.joined) peerJoined(e.user, e.group, &e.addr); else peerLeft(e.user);
+    }
+    mEarlyPeerEvents.clear();
 
     while (mRunning.load()) {
         if (mClient) {
@@ -7846,35 +8042,12 @@ void SonobusHubServer::clientRunThread() {
                             switch (events[i]->type) {
                             case AOONET_CLIENT_PEER_JOIN_EVENT: {
                                 auto* e = (aoonet_client_peer_event*)events[i];
-                                if (e->result > 0) {
-                                    std::cout << "[HUB] Peer joined: '" << e->user << "' in group '" << e->group << "'\n";
-                                    int32_t newId = self->mNextPeerId++;
-                                    self->lanLookBeforeJoin(e->address);   // this thread only, never the receive thread
-                                    self->addPeer(newId, e->user, e->address);
-                                }
+                                if (e->result > 0) self->peerJoined(e->user, e->group, e->address);
                                 break;
                             }
                             case AOONET_CLIENT_PEER_LEAVE_EVENT: {
                                 auto* e = (aoonet_client_peer_event*)events[i];
-                                if (e->result > 0) {
-                                    std::cout << "[HUB] Peer left: '" << e->user << "'\n";
-                                    // One removal path: resolve the id by name under a brief shared lock, then removePeer does erase,
-                                    // snapshot rebuild, invite purge, feed unlink (under the exclusive lock), listener join + feed
-                                    // teardown (outside it) and the retired-snapshot GC pass.
-                                    int32_t leavingId = -1;
-                                    {
-                                        std::shared_lock<std::shared_mutex> lock(self->mPeerMutex);
-                                        for (auto& p : self->mPeers) {
-                                            if (p && p->userName == e->user) { leavingId = p->id; break; }
-                                        }
-                                    }
-                                    if (leavingId >= 0) {
-                                        self->removePeer(leavingId);
-                                    } else {
-                                        std::cout << "[HUB] Peer left: '" << e->user
-                                                  << "' was not in the peer table (nothing to remove)\n";
-                                    }
-                                }
+                                if (e->result > 0) self->peerLeft(e->user);
                                 break;
                             }
                             case AOONET_CLIENT_DISCONNECT_EVENT:
@@ -8622,6 +8795,25 @@ void SonobusHubServer::setRemovedPlayersFile(const std::string& path) {
     if (!loaded.empty()) std::cout << "[HUB-REMOVED] " << loaded.size() << " permanent removal(s) loaded from " << path << "\n";
 }
 
+static bool hub_ip_inside(const std::string& ip) {   // a private address, or no IPv4 at all
+    struct in_addr a4 {};
+    if (inet_pton(AF_INET, ip.c_str(), &a4) != 1) return true;
+    const uint32_t h = ntohl(a4.s_addr);
+    return (h >> 24) == 10 || (h >> 20) == 0xAC1 || (h >> 16) == 0xC0A8 || (h >> 24) == 127 || (h >> 16) == 0xA9FE;
+}
+// While the public address may be found any moment, a player from outside is only sent away: a refusal would end the
+// player's own attempts to come back. That is so for kPublicQuietMs, and until a look made for this player has failed.
+// Server thread.
+bool SonobusHubServer::joinMustWait(const std::string& ip) {
+    if (!mPublicUnknown.load() || hub_ip_inside(hub_plain_ip(ip))) return false;
+    const int64_t now = hub_steady_ms();
+    const int fails = mPublicFails.load();
+    if (mPublicAskMs == 0 || now - mPublicAskMs > 600000) mPublicAskFails = fails;
+    mPublicAskMs = now;
+    mPublicAsked.store(true);
+    return now < mPublicQuietUntilMs.load() || fails == mPublicAskFails;
+}
+
 std::string SonobusHubServer::stageJoinRefusal(const std::string& ipRaw, const std::string& user, int othersInStage) {
     const std::string ip = hub_plain_ip(ipRaw);
     // "Hub" is the name the host's own messages carry; a player with that name could speak as the host.
@@ -8629,15 +8821,9 @@ std::string SonobusHubServer::stageJoinRefusal(const std::string& ipRaw, const s
         return "The name \"" + user + "\" is kept for the stage host. Please choose another name.";
     // Without a public address a player on the internet could only be told 127.0.0.1. Players on private
     // addresses (the hub's own network) are not affected.
-    if (mPublicUnknown.load()) {
-        struct in_addr a4 {};
-        if (inet_pton(AF_INET, ip.c_str(), &a4) == 1) {
-            const uint32_t h = ntohl(a4.s_addr);
-            const bool inside = (h >> 24) == 10 || (h >> 20) == 0xAC1 || (h >> 16) == 0xC0A8 || (h >> 24) == 127 || (h >> 16) == 0xA9FE;
-            if (!inside) return "This stage's hub does not know its public address yet, so players outside its network cannot connect. "
-                                "The host should check the hub's internet connection and restart the hub.";
-        }
-    }
+    if (mPublicUnknown.load() && !hub_ip_inside(ip))
+        return "This stage's hub does not know its public address yet, so players outside its network cannot connect. "
+               "The host should check the hub's internet connection.";
     {
         std::lock_guard<std::mutex> hl(mHairpinMutex);
         if (mJoinIpByUser.size() > 512) mJoinIpByUser.clear();

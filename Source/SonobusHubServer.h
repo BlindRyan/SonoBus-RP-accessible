@@ -942,7 +942,7 @@ public:
         int64_t portCheckVerifiedAtMs = 0;   // Epoch ms of the last player-verified check (viewer renders local time)
         int portCheckState = 0;              // 0 running/not run, 1 all forwarded, 2 a required port failed, 3 skipped, 4 only the audio port failed
         bool portCheckBlocked = false;       // the last verdict from outside: a required port is closed
-        bool publicAddressUnknown = false;   // no public address found at start: players outside cannot be given one
+        bool publicAddressUnknown = false;   // no public address found yet: players outside cannot be given one
         std::string portCheckFailed;         // which one, e.g. "UDP 12999"
         // Stage limits and the stage directory listing
         int stageMaxPlayers = 0;             // 0 = no limit
@@ -1001,8 +1001,11 @@ public:
     int stageListingHold(std::string& why) const;
     // Join check used by the built-in connection server: empty = allow, else the reason shown to the player.
     std::string stageJoinRefusal(const std::string& ip, const std::string& user, int othersInStage);
+    // Asked before it: not now, but soon. The connection is closed and the player tries again by itself.
+    bool joinMustWait(const std::string& ip);
     // The built-in server's connection events (join, leave, disconnect, kicked) keep the record below current.
-    void noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user);
+    bool noteServerConnEvent(const std::string& kind, const std::string& addr, const std::string& user);
+    bool isSitePublicAddress(const std::string& ip);   // the public address of the hub's own network
     // Empty = a UDP packet naming 'user' and coming from 'srcIp' may act for that player, else why not.
     std::string namedPacketRefusal(const std::string& user, const std::string& srcIp);
     // Two plain addresses that are one player: equal, or this site's router (or public address) and its local network.
@@ -1016,7 +1019,7 @@ public:
     const std::string& getPublicAddressHost() const { return mPublicAddressHost; }
     int getPublicAddressPort() const { return mPublicAddressPort; }
     std::string getAdvertisedLanHost() const { return advertisedLanHost(); }         
-    const std::string& getAdvertisedPublicHost() const { return mAdvertisedPublicHost; }
+    std::string getAdvertisedPublicHost() const { std::lock_guard<std::mutex> l(mPublicMutex); return mAdvertisedPublicHost; }
 
 private:
     void audioProcessThread();
@@ -1070,6 +1073,10 @@ private:
     std::unique_ptr<std::thread> mPortCheckThread;
     void networkRecvThread();
     void clientRunThread();
+    void peerJoined(const std::string& user, const std::string& group, void* sockaddr);
+    void peerLeft(const std::string& user);
+    struct EarlyPeerEvent { bool joined = false; std::string user, group; struct sockaddr_storage addr {}; };
+    std::vector<EarlyPeerEvent> mEarlyPeerEvents;   // start() fills it, then the client event thread empties it
     void sendThread();
 
     // Per-block audio-thread timing collected via atomics on the audio thread (no mutex, no I/O), then flushed every 5s
@@ -1325,6 +1332,25 @@ private:
     std::string mAdvertisedPublicHost;
     int mAdvertisedPublicPort = 0;
     void resolveAdvertisedAddresses(const std::string& aooServerHost);   // start() control path only
+    // The address outside players are given, looked up at start and by the watch thread until it is known.
+    struct PublicLookup { std::mutex m; bool done = false, byName = false; std::vector<std::string> ips; std::string via, why; };
+    mutable std::mutex mPublicMutex;           // leaf lock for mAdvertisedPublicHost, mAdvertisedPublicPort, mPublicIp
+    std::string mPublicIp;                     // numeric; empty = not known
+    std::string publicIp() const { std::lock_guard<std::mutex> l(mPublicMutex); return mPublicIp; }
+    std::atomic<int64_t> mPublicQuietUntilMs { 0 };
+    std::atomic<bool> mPublicAsked { false };  // a player from outside is waiting for it
+    std::atomic<int> mPublicFails { 0 };       // looks that found nothing
+    int64_t mPublicAskMs = 0;                  // joinMustWait, server thread: the last such player, and mPublicFails at the first
+    int mPublicAskFails = 0;
+    std::shared_ptr<PublicLookup> mPublicLookup;   // from here on: start(), then only the watch thread
+    bool mPublicByName = false;                // mPublicIp came from the public_address setting
+    bool mPublicSaid = false;                  // the warning is in the log
+    int mPublicTries = 0, mPublicLanGen = 0;
+    int64_t mPublicNextMs = 0, mPublicLastMs = 0;
+    void publicLookup(int rounds, bool withStun);
+    bool publicTake(bool atStart);
+    void publicFailed(const std::string& why);
+    void publicTick();
 
     // Per-peer sink buffer config + helpers.
     // sinkBufferMsFor() / addrMatchesLanSubnet() run only at handshake and
@@ -1570,7 +1596,7 @@ private:
 
     std::atomic<bool> mRunning{false};
     std::atomic<bool> mStarted{false};   // start() finished without an error
-    std::atomic<bool> mPublicUnknown{false};   // no public address found at start
+    std::atomic<bool> mPublicUnknown{false};   // no public address found yet
     std::string mStartError;             // why start() failed, one line for the operator; written by start() only
     std::atomic<bool> mConnected{false};
     std::atomic<bool> mGroupJoined{false};

@@ -14,6 +14,7 @@
 #include "oscpack/osc/OscOutboundPacketStream.h"
 #include "oscpack/osc/OscReceivedElements.h"
 
+#include <chrono>
 #include <memory.h>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +42,8 @@ public:
 
     bool is_active() const { return socket >= 0; }
     std::string sb_user_name() const;   // logged-in user name, empty before login
+    bool sb_logged_in() const { return user_ != nullptr; }
+    bool sb_on_stage() const;           // logged in and member of a group
 
     void send_message(const char *msg, int32_t);
 
@@ -57,8 +60,10 @@ public:
 #endif
     ip_address public_address;
     ip_address local_address;
-    int64_t token;
+    int64_t token = 0;
     std::string sb_close_why;   // why the connection ends, for the connection log
+    const std::chrono::steady_clock::time_point sb_since = std::chrono::steady_clock::now();
+    bool sb_drop = false;       // close it once the received data is handled
 private:
     std::shared_ptr<user> user_;
     ip_address addr_;
@@ -198,6 +203,9 @@ public:
     void on_public_group_modified(group& grp);
     void on_public_group_removed(group& grp);
 
+    // Players who were on the stage with the right password: address and the token their app keeps while it runs.
+    bool sb_was_on_stage(const std::string& ip, int64_t token) const;
+    void sb_remember_player(const std::string& ip, int64_t token);
 
 private:
     int tcpsocket_;
@@ -231,7 +239,15 @@ private:
     int waitpipe_[2];
 #endif
 
+    std::vector<std::pair<std::string, int64_t>> sb_known_players_;
+
     void wait_for_event();
+
+    // Takes or refuses a new connection; true when another one was closed for it.
+    bool sb_accept(int sock, const ip_address& addr);
+    bool sb_waiting_for_login() const;
+    // Closes connections that did not log in in time; true when there were any.
+    bool sb_close_unlogged();
 
     void update();
 

@@ -6,6 +6,7 @@
 #include "SonobusHubServer.h"
 #include "SonobusHubSettings.h"
 #include "SonobusHubSupport.h"
+#include "SonobusHubWebPassword.h"
 #include "SonobusHubWebIcon.h"   // Embedded hub icon for GET /icon.png
 
 #include <algorithm>
@@ -64,11 +65,18 @@ SonobusHubWeb::~SonobusHubWeb() { stop(); if (mUpdateThread.joinable()) mUpdateT
 
 bool SonobusHubWeb::start() {
     if (mPort <= 0) return false;
-    // No password, no page: it would show the players and their locations to anyone who reaches the port.
+    // No password, no page: it would show the players and their locations to anyone who reaches the port. A hub that
+    // has only its web page still answers, with a page that says how to set a password and nothing else.
+#if defined(SONOBUS_HUB_NOGUI)
+    if (mPassword.empty())
+        std::cout << "[HUB-WEB] no web page password is set: the page only explains how to set one, on this computer: " + sb_hub_gui::hub_webpw::command(false)
+                         + (sb_hub_gui::hub_settings::hasOwnDataDir() ? " --settings-file \"" + mSettingsFile.getFullPathName().toStdString() + "\"" : std::string()) + "\n";
+#else
     if (mPassword.empty()) {
         std::cout << "[HUB-WEB] web page off: no web page password is set (port " + std::to_string(mPort) + " stays closed). Set a Web password in Settings to turn it on.\n";
         return false;
     }
+#endif
     mListenFd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (mListenFd < 0) { std::cerr << "[HUB-WEB] socket: " << strerror(hub_sockerr()) << "\n"; return false; }
     int one = 1; ::setsockopt(mListenFd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -196,19 +204,7 @@ bool SonobusHubWeb::authorised(const std::string& headers, bool* offered, size_t
     return diff == 0;
 }
 
-// Sign-in lockout: kLoginMaxWrong different wrong passwords from one address inside kLoginWindowMs refuse that
-// address for kLoginBlockMs. The same wrong password sent again (a browser repeating itself, a page left open) is
-// not a new guess. The table is capped; the address heard from longest ago makes room.
-static constexpr int kLoginMaxWrong = 5;
-static constexpr int kLoginMaxWrongLocal = 30;   // the hub's own network: far more room, but not without end (a proxy in
-                                                 // front of the page makes every visitor look local)
-static constexpr long long kLoginWindowMs = 15LL * 60 * 1000, kLoginBlockMs = 15LL * 60 * 1000;
-static constexpr size_t kLoginTableMax = 1024;
-
-// The lockout is against guessing from outside. 2 = the hub's own machine (loopback): never counted. 1 = the hub's
-// local network (a private address inside the subnet of one of this machine's adapters): counted with a far higher
-// limit. 0 = anywhere else.
-static int loginLocality(uint32_t ipNet) {
+int HubLoginLimit::locality(uint32_t ipNet) {
     const uint32_t ip = ntohl(ipNet);
     if ((ip >> 24) == 127) return 2;
     const bool priv = (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 16) == 0xA9FE;
@@ -226,46 +222,14 @@ static int loginLocality(uint32_t ipNet) {
     return local ? 1 : 0;
 }
 
-long long SonobusHubWeb::loginBlockedForMs(uint32_t ip, long long nowMs) {
-    const auto it = mLogins.find(ip);
-    if (it == mLogins.end() || it->second.blockedUntilMs == 0) return 0;
-    if (nowMs < it->second.blockedUntilMs) return it->second.blockedUntilMs - nowMs;
-    mLogins.erase(it);   // the block is over: a clean start
-    return 0;
-}
-
 void SonobusHubWeb::loginWrong(uint32_t ip, long long nowMs, size_t pwHash, bool local) {
-    const int maxWrong = local ? kLoginMaxWrongLocal : kLoginMaxWrong;
-    auto it = mLogins.find(ip);
-    if (it == mLogins.end()) {
-        if (mLogins.size() >= kLoginTableMax) {
-            // Blocked addresses stay while any other can go.
-            auto oldest = mLogins.end();
-            for (auto i = mLogins.begin(); i != mLogins.end(); ++i) {
-                const bool iBlocked = i->second.blockedUntilMs > nowMs;
-                if (oldest == mLogins.end()) { oldest = i; continue; }
-                const bool oBlocked = oldest->second.blockedUntilMs > nowMs;
-                if (iBlocked != oBlocked ? oBlocked : i->second.lastMs < oldest->second.lastMs) oldest = i;
-            }
-            if (oldest != mLogins.end()) mLogins.erase(oldest);
-        }
-        it = mLogins.emplace(ip, LoginTrack()).first;
-    }
-    LoginTrack& t = it->second;
-    if (t.wrong == 0 || nowMs - t.firstWrongMs > kLoginWindowMs) { t.wrong = 0; t.firstWrongMs = nowMs; }
-    t.lastMs = nowMs;
-    constexpr int kSlots = (int) (sizeof(t.tried) / sizeof(t.tried[0]));
-    static_assert(kSlots >= kLoginMaxWrong, "one slot per counted password");
-    for (int i = 0; i < std::min(t.wrong, kSlots); ++i) if (t.tried[i] == pwHash) return;   // the same wrong password again
-    t.tried[t.wrong % kSlots] = pwHash;   // past the slots (local network only) the newest replace the oldest
+    const int n = mLogins.wrong(ip, nowMs, pwHash, local), most = HubLoginLimit::maxWrong(local);
+    if (n == 0) return;   // the same wrong password again
     char text[INET_ADDRSTRLEN] = {};
     struct in_addr a; a.s_addr = ip;
     inet_ntop(AF_INET, &a, text, sizeof(text));
-    ++t.wrong;
-    std::cout << "[HUB-WEB] wrong password from " + std::string(text) + " (" + std::to_string(t.wrong) + " of " + std::to_string(maxWrong) + ")\n";
-    if (t.wrong < maxWrong) return;
-    t.blockedUntilMs = nowMs + kLoginBlockMs;
-    std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(maxWrong) + " different wrong passwords within 15 minutes\n";
+    std::cout << "[HUB-WEB] wrong password from " + std::string(text) + " (" + std::to_string(n) + " of " + std::to_string(most) + ")\n";
+    if (n >= most) std::cout << "[HUB-WEB] sign-in refused for 15 minutes for " + std::string(text) + ": " + std::to_string(most) + " different wrong passwords within 15 minutes\n";
 }
 
 static void sendAll(int fd, const char* data, size_t size) {
@@ -559,7 +523,7 @@ async function tick(){
  const pcat=h.portVerifiedAtMs>0?' at '+new Date(h.portVerifiedAtMs).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
  {const pct=esc((h.portCheck||'').replace(')',pcat+')'));setH($('pc'),`<span class="${pcc}">${h.portCheckState==4?pct.replace('BLOCKED','<span class="r">BLOCKED</span>'):pct}</span>`);}
  setH($('pcl'),esc(h.portLocal||''));
- {const pb=$('pcbar'),on=!!h.portCheckBlocked||!!h.publicAddressUnknown;if(on)setT(pb,h.publicAddressUnknown?'Players outside your network cannot join: the hub could not find its public address. Check the internet connection, then restart the hub.':'Players outside your network cannot join: '+(h.portCheckFailed||'a required port')+' is closed.'+((h.stageListingState|0)?' The stage is not listed until the port check passes.':''));
+ {const pb=$('pcbar'),on=!!h.portCheckBlocked||!!h.publicAddressUnknown;if(on)setT(pb,h.publicAddressUnknown?'Players outside your network cannot join: the hub could not '+(h.publicAddress?'look up its public address '+h.publicAddress:'find its public address')+'. Check the internet connection. The hub keeps trying.':'Players outside your network cannot join: '+(h.portCheckFailed||'a required port')+' is closed.'+((h.stageListingState|0)?' The stage is not listed until the port check passes.':''));
   if((pb.style.display!=='none')!==on)pb.style.display=on?'block':'none';}
  const tin=(prev&&dt>0)?(h.bytesInTotal-prev.hub.bytesInTotal)/dt:-1,tout=(prev&&dt>0)?(h.bytesOutTotal-prev.hub.bytesOutTotal)/dt:-1;
  const sls=h.stageListingState|0,sdc=sls==1?'g':(sls==2||sls==4)?'y':sls==3?'r':'d';
@@ -948,6 +912,27 @@ std::string SonobusHubWeb::buildStatusJson() const {
     return o.str();
 }
 
+// The page of a hub without a web page password: anyone may see it, so it says nothing about the hub.
+static std::string lockedPage() {
+    std::string how = "sudo sonobus-rp-hub --reset-web-password";
+#if defined(SONOBUS_HUB_NOGUI)
+    how = sb_hub_gui::hub_webpw::command(true);
+#endif
+    return R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SonoBus RP Hub</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{background:#0e0e0e;color:#e6e6e6;font:16px/1.5 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;margin:0 auto;padding:32px 20px;max-width:680px}
+h1{font-size:22px;color:#3fb8af}pre{background:#161616;border:1px solid #262626;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-all}</style></head><body>
+<h1>SonoBus RP Hub</h1>
+<p>This web page has no password yet, so it shows nothing.</p>
+<p>To set one, open a terminal on the computer that runs the hub and type:</p>
+<pre>)HTML" + how + R"HTML(</pre>
+<p>It asks for the new password and restarts the hub. Then reload this page and sign in with that password (any user name).</p>
+<p>For an additional stage, add <code>--settings-file</code> and the path of that stage's hub_settings.json.</p>
+<p>To have no web page at all, set <code>web_port</code> to 0 in hub_settings.json and restart the hub.</p>
+</body></html>
+)HTML";
+}
+
 // req = the whole request (headers and body), already read by threadMain.
 void SonobusHubWeb::handleClient(int fd, uint32_t fromIp, const std::string& req) {
     if (req.empty()) return;
@@ -957,6 +942,11 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp, const std::string& req
     std::string query;   // /api/log?filter=…&n=…
     const size_t q = path.find('?'); if (q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
     if (method != "GET" && method != "HEAD" && method != "POST") { sendAll(fd, httpResponse(405, "Method Not Allowed", "text/plain", "GET/POST only\n")); return; }
+    if (mPassword.empty()) {   // nothing of this hub is shown or changed, whatever is asked
+        if (method != "POST" && (path == "/" || path == "/index.html")) sendAll(fd, httpResponse(200, "OK", "text/html; charset=utf-8", lockedPage()));
+        else sendAll(fd, httpResponse(403, "Forbidden", "text/plain", "no web page password is set on this hub\n"));
+        return;
+    }
     // The logo is not secret, and browsers often ask for the tab icon without the password.
     if (method != "POST" && (path == "/icon.png" || path == "/favicon.ico")) {   // /favicon.ico = the same PNG
         sendAll(fd, httpResponse(200, "OK", "image/png", std::string((const char*) kHubWebIconPng, kHubWebIconPngSize), "", "public, max-age=86400"));
@@ -965,7 +955,7 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp, const std::string& req
     if (!mPassword.empty()) {
         const long long nowMs = webNowMs();
         // A refused address gets no password check at all.
-        if (const long long leftMs = loginBlockedForMs(fromIp, nowMs)) {
+        if (const long long leftMs = mLogins.blockedForMs(fromIp, nowMs)) {
             const long long leftS = (leftMs + 999) / 1000;
             sendAll(fd, httpResponse(429, "Too Many Requests", "text/plain", "Too many wrong passwords. Try again in " + std::to_string((leftS + 59) / 60) + " min.\n",
                                      "Retry-After: " + std::to_string(leftS) + "\r\n"));
@@ -974,11 +964,11 @@ void SonobusHubWeb::handleClient(int fd, uint32_t fromIp, const std::string& req
         bool offered = false; size_t offeredHash = 0;
         if (!authorised(req, &offered, &offeredHash)) {
             // A request without a password is the browser asking, not a guess.
-            if (offered) { const int where = loginLocality(fromIp); if (where != 2) loginWrong(fromIp, nowMs, offeredHash, where == 1); }
+            if (offered) { const int where = HubLoginLimit::locality(fromIp); if (where != 2) loginWrong(fromIp, nowMs, offeredHash, where == 1); }
             sendAll(fd, httpResponse(401, "Unauthorized", "text/plain", "password required\n", "WWW-Authenticate: Basic realm=\"SonoBus RP Hub\"\r\n"));
             return;
         }
-        if (!mLogins.empty()) mLogins.erase(fromIp);
+        mLogins.right(fromIp);
     }
     if (method == "POST") {
         // Settings + port-check actions. Both need a configured password: an open status

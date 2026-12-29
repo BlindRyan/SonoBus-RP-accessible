@@ -27,6 +27,7 @@
 #include "SonobusHubService.h"
 #include "SonobusHubGeo.h"
 #include "SonobusHubWeb.h"   // Status page
+#include "SonobusHubWebPassword.h"
 #include "SonobusHubDirectory.h"   // Stage directory listing
 #include <juce_core/system/juce_TargetPlatform.h>  // defines JUCE_MAC for the header below
 #include "SonobusHubMacUtils.h"  // hubDisableAppNap; the upstream GPL CrossPlatformUtilsMac.mm is not compiled into the hub
@@ -88,6 +89,10 @@ static void printUsage(const char* progname) {
               << "  start it and use the web status page to watch it and to change settings.\n\n"
               << "Commands:\n"
               << "  --setup                 Ask for the group name and passwords, save them, and exit\n"
+              << "  --reset-web-password    Linux: ask for a new web page password, save it and restart the hub's\n"
+              << "                          service. Run it with sudo. It finds the settings file of the service;\n"
+              << "                          --settings-file names another one, --web-port also sets the page's\n"
+              << "                          port. In a script, pipe the password in as one line\n"
               << "  --version               Show the version and exit\n"
               << "  --install-update <url> [sha256]\n"
               << "                          Download a hub package, install it over this copy, and exit\n"
@@ -131,8 +136,8 @@ static void printUsage(const char* progname) {
               << "Web status page [S]:\n"
               << "  --web-port <port>       Port of the web status page, 0 turns the page off\n"
               << "                          (default: 18080 on Linux, 0 on a Mac)\n"
-              << "  --web-password <pw>     Password for the web page. Settings and the log are\n"
-              << "                          on the web page only when a password is set.\n"
+              << "  --web-password <pw>     Password for the web page. Without one the page is off on a Mac or\n"
+              << "                          a Windows PC; on Linux it only explains how to set a password\n"
               << "  --location <text>       The stage's city, shown on the web page and in the stage directory\n"
               << "  --max-players <n>       Most players on this stage (0 = no limit, default 20)\n"
               << "  --max-channels <n>      Most channels one player may send (0 = no limit, default 12)\n"
@@ -310,7 +315,8 @@ static bool sessionHasDesktop() {
 static constexpr int kExitNotSetUp = 78;
 
 static std::string askLine(const char* prompt) {
-    std::cout << prompt << std::flush;
+    std::cout << std::flush;
+    fputs(prompt, stdout); fflush(stdout);   // std::cout passes on whole lines only
     std::string line;
     std::getline(std::cin, line);
     return juce::String(line).trim().toStdString();
@@ -322,10 +328,31 @@ static int runSetup(HubLaunchArgs& a, const HubSettingsMeta& meta) {
     if (!gave) a.groupName = askLine("Group name (players use it to join): ");
     if (a.groupName.empty()) { std::cerr << "A group name is required.\n"; return 1; }
     if (meta.cliKeys.count("group_password") == 0 && !gave) a.groupPassword = askLine("Group password (optional): ");
+#if defined(SONOBUS_HUB_NOGUI)
+    // The web page is how this hub is run, so it is on unless its port is 0.
+    if (meta.cliKeys.count("web_password") == 0 && !gave) {
+        if (a.webPort > 0) {
+            std::cout << "The hub is run from its web page: players, settings, updates. The page needs a password." << std::endl;
+            a.webPassword.clear();
+            while (a.webPassword.empty() && std::cin.good()) {
+                a.webPassword = askLine("Web page password: ");
+                if (a.webPassword.empty() && std::cin.good()) std::cout << "Please enter a password. Without one nobody could run the hub from its web page." << std::endl;
+            }
+        } else if (meta.cliKeys.count("web_port") == 0) {
+            if (const std::string pw = askLine("The web page is turned off (web_port 0). Type a web page password to turn it on, or leave empty to keep it off: "); !pw.empty()) {
+                a.webPassword = pw;
+                a.webPort = 18080;
+            }
+        }
+    }
+    if (a.webPort > 0 && a.webPassword.empty())
+        std::cout << "No web page password was given, so the web page (port " << a.webPort << ") only explains how to set one: " << sb_hub_gui::hub_webpw::command(false) << "\n";
+#else
     if (meta.cliKeys.count("web_password") == 0 && !gave) {
         a.webPassword = askLine("Web page password. Protects the hub's web page (players list, settings). Leave empty to turn the web page off: ");
         if (meta.cliKeys.count("web_port") == 0) a.webPort = a.webPassword.empty() ? 0 : (a.webPort > 0 ? a.webPort : 18080);
     }
+#endif
     std::string err;
     if (!hs::save(meta.file, a, err)) { std::cerr << "Could not save settings: " << err << "\n"; return 1; }
     std::cout << "Saved " << meta.file.getFullPathName() << "\n";
@@ -372,6 +399,11 @@ static int runHeadless(HubLaunchArgs a, const juce::File& settingsFile, const st
         return 1;
     }
 
+#if defined(__APPLE__)
+    const bool mainHub = !hs::isStage() && settingsFile != juce::File();
+    if (mainHub) hs::noteMainHubRunning();   // a stage that is opened starts no second one
+#endif
+
     SonobusHubWeb web(hub, a.webPort, a.webPassword);   // Web status page
     web.setLocation(a.location);
     // Settings section. "Save & Restart" (and an installed update) ends this process cleanly. A main hub is brought
@@ -415,6 +447,9 @@ static int runHeadless(HubLaunchArgs a, const juce::File& settingsFile, const st
     hub.stop();
     hs::stopStageWatchdog();
     hs::stopChildStages();   // Linux main hub: its stages stop with it
+#if defined(__APPLE__)
+    if (mainHub) hs::noteMainHubStopped();
+#endif
     hs::noteStageStoppedInOrder();   // a stage: this end was in order, no crash
     if (gRelaunchSelf.load()) {
         hs::clearSinkEnv();   // the replacement reads its sink settings from the file again
@@ -489,6 +524,10 @@ int main(int argc, char* argv[]) {
             std::cout << "SonoBus RP Hub " << SONOBUS_HUB_VERSION << " build " << hubBuildId() << "\n";
             return 0;
         }
+#if defined(SONOBUS_HUB_NOGUI)
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--reset-web-password") return sb_hub_gui::hub_webpw::reset(argc, argv);
+#endif
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--install-update") {   // <url> [sha256]: installs a package over this copy, for headless hubs
             sb_hub_gui::HubUpdateZip zip;

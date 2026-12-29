@@ -547,7 +547,11 @@ public:
     void initialise(const juce::String& commandLine) override;
     void shutdown() override;
     void systemRequestedQuit() override;
-    void anotherInstanceStarted(const juce::String& commandLine) override;   // Windows: brings the window back
+    void anotherInstanceStarted(const juce::String& commandLine) override;   // brings the window back
+#if JUCE_MAC
+    void appOpened(bool reopened);   // the app was opened while this copy runs, or a stage became the active app
+    bool askBeforeQuit();            // true = players are on the other stages: the question is up
+#endif
     // Close button / Quit: on Windows asks first when players are on the stage, then stops the hub.
     void userRequestedStop();
 
@@ -595,6 +599,11 @@ private:
     bool mRestartQueued = false;      // message thread: a restart is waiting or running
     juce::int64 mRestartDoneAtMs = 0; // when the last one finished: a click queued during it is dropped
     bool mRelaunching = false;        // the replacement process is already started
+    void bringForward(const juce::String& tab);
+#if JUCE_MAC
+    bool mMainHub = false;            // this copy is the running main hub
+    juce::int64 mStartedMainAtMs = 0; // a stage: when an activation last started the main hub
+#endif
     std::unique_ptr<HubMainWindow> mWindow;
 };
 

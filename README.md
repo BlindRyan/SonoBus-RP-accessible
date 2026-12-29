@@ -12,7 +12,9 @@ This repository holds both halves:
   `SonoBus_AU` and `SonoBus_VST3` targets).
 - **SonoBus RP Hub**, the server (`Source/SonobusHub*`, the `SonoBusHub` target). Runs on macOS (window) and
   Linux (headless, with a built-in web page for status and settings). Setup and hosting guide:
-  [SonoBus-RP-Hub](https://github.com/RandomPlanet-com/SonoBus-RP-Hub).
+  [SonoBus-RP-Hub](https://github.com/RandomPlanet-com/SonoBus-RP-Hub). On Linux the web page is on unless
+  `web_port` is 0. A lost or missing web page password is replaced on the server itself with
+  `sudo /opt/sonobus-rp-hub/sonobus-rp-hub --reset-web-password`.
 
 Downloads and install instructions: <https://randomplanet.com>
 

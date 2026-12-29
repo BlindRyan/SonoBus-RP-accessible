@@ -3335,7 +3335,9 @@ void HubContent::timerCallback() {
     }
     const bool alert = snap.portCheckBlocked || snap.publicAddressUnknown;
     if (snap.publicAddressUnknown)
-        mPortAlert.setText("Players outside your network cannot join: the hub could not find its public address. Check the internet connection, then press Restart.",
+        mPortAlert.setText("Players outside your network cannot join: the hub could not "
+                           + (snap.publicAddressHost.empty() ? juce::String("find its public address") : "look up its public address " + juce::String::fromUTF8(snap.publicAddressHost.c_str()))
+                           + ". Check the internet connection. The hub keeps trying.",
                            juce::dontSendNotification);
     else if (snap.portCheckBlocked)
         mPortAlert.setText("Players outside your network cannot join: " + juce::String(snap.portCheckFailed)
@@ -3467,6 +3469,8 @@ void HubContent::refreshSessionDetail() {
 extern "C" void* objc_getClass(const char*);
 extern "C" void* sel_registerName(const char*);
 extern "C" void* objc_msgSend(void*, void*, ...);
+extern "C" void* object_getClass(void*);
+extern "C" signed char class_addMethod(void*, void*, void (*)(), const char*);
 #endif
 namespace {
 bool g_backgroundStage = false;
@@ -3475,6 +3479,63 @@ void setActivationPolicyRaw(long policy, bool activate) {
     void* app = ((void* (*)(void*, void*)) objc_msgSend)(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
     ((void (*)(void*, void*, long)) objc_msgSend)(app, sel_registerName("setActivationPolicy:"), policy);   // 0 regular, 1 accessory
     if (activate) ((void (*)(void*, void*, char)) objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+}
+
+void* objcSend(void* target, const char* selector) { return ((void* (*)(void*, void*)) objc_msgSend)(target, sel_registerName(selector)); }
+
+// macOS can turn a stage that is opened into a Dock app. Looked at once a second and at every opening.
+void keepStageOutOfDock() {
+    void* me = objcSend(objc_getClass("NSRunningApplication"), "currentApplication");   // what the system shows, not what was asked for
+    if (((long (*)(void*, void*)) objc_msgSend)(me, sel_registerName("activationPolicy")) != 0) return;
+    setActivationPolicyRaw(1, false);
+    juce::Process::setDockIconVisible(false);
+    static int said = 0;
+    if (++said <= 5) std::cout << "[HUB] this stage had a Dock icon: back in the background\n";
+}
+
+// Brings another copy of this app forward. The active copy has to hand over: macOS refuses an app that only asks for itself.
+void activateProcess(long pid) {
+    void* other = ((void* (*)(void*, void*, int)) objc_msgSend)(objc_getClass("NSRunningApplication"), sel_registerName("runningApplicationWithProcessIdentifier:"), (int) pid);
+    if (other == nullptr) return;
+    objcSend(other, "unhide");
+    void* app = objcSend(objc_getClass("NSApplication"), "sharedApplication");
+    void* yield = sel_registerName("yieldActivationToApplication:");   // macOS 14 and later
+    if (((signed char (*)(void*, void*, void*)) objc_msgSend)(app, sel_registerName("respondsToSelector:"), yield))
+        ((void (*)(void*, void*, void*)) objc_msgSend)(app, yield, other);
+    ((signed char (*)(void*, void*, unsigned long)) objc_msgSend)(other, sel_registerName("activateWithOptions:"), 3);   // all windows, over other apps
+}
+
+// The quit request of a log-out, restart or shutdown says so; one from the user does not.
+bool macSessionEnds() {
+    void* event = objcSend(objcSend(objc_getClass("NSAppleEventManager"), "sharedAppleEventManager"), "currentAppleEvent");
+    if (event == nullptr) return false;
+    return ((void* (*)(void*, void*, unsigned int)) objc_msgSend)(event, sel_registerName("attributeDescriptorForKeyword:"), 0x7768793fu) != nullptr;   // 'why?'
+}
+
+void postAppOpened(bool reopened) {   // after the system's event is answered
+    juce::MessageManager::callAsync([reopened]() {
+        if (auto* app = dynamic_cast<HubJuceApp*>(juce::JUCEApplicationBase::getInstance())) app->appOpened(reopened);
+    });
+}
+signed char handleReopen(void*, void*, void*, signed char) { postAppOpened(true); return g_backgroundStage ? 0 : 1; }
+void stageBecameActive(void*, void*, void*) { postAppOpened(false); }
+
+// Opening the app while it runs (Finder, Dock, open) reaches the app delegate as "reopen"; JUCE does not pass it on.
+void watchAppOpened() {
+    void* app = objcSend(objc_getClass("NSApplication"), "sharedApplication");
+    void* delegate = objcSend(app, "delegate");
+    if (delegate == nullptr) return;
+    void* cls = object_getClass(delegate);
+    class_addMethod(cls, sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:"), (void (*)()) handleReopen, "c@:@c");
+    auto setDelegate = [app](void* d) { ((void (*)(void*, void*, void*)) objc_msgSend)(app, sel_registerName("setDelegate:"), d); };
+    setDelegate(nullptr);   // set again: the app may have noted which methods its delegate has
+    setDelegate(delegate);
+    if (!g_backgroundStage) return;
+    void* became = sel_registerName("hubStageBecameActive:");
+    class_addMethod(cls, became, (void (*)()) stageBecameActive, "v@:@");
+    void* name = ((void* (*)(void*, void*, const char*)) objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "NSApplicationDidBecomeActiveNotification");
+    ((void (*)(void*, void*, void*, void*, void*, void*)) objc_msgSend)(objcSend(objc_getClass("NSNotificationCenter"), "defaultCenter"),
+        sel_registerName("addObserver:selector:name:object:"), delegate, became, name, nullptr);
 }
 #endif
 }
@@ -3586,8 +3647,11 @@ class QuitFileWatch : public juce::Timer {
 public:
     QuitFileWatch(std::function<void()> fn, std::function<void(const juce::String&)> showFn = {}) : mFn(std::move(fn)), mShowFn(std::move(showFn)) { mFile.deleteFile(); mShow.deleteFile(); startTimer(1000); }
     void timerCallback() override {
+       #if JUCE_MAC
+        if (g_backgroundStage) keepStageOutOfDock();
+       #endif
         if (mShowFn && mShow.existsAsFile()) {
-            const juce::String tab = mShow.loadFileAsString().trim();   // "settings", "stages" (a stage's Main hub button) or the Status tab
+            const juce::String tab = mShow.loadFileAsString().trim();   // "settings", "stages" (a stage's Main hub button), "front" (as it is) or the Status tab
             mShow.deleteFile();
             std::cout << "[HUB] SHOW file found, bringing the window forward (" << tab << ")\n";
             mShowFn(tab);
@@ -3615,26 +3679,65 @@ void HubJuceApp::initialise(const juce::String&) {
 #if JUCE_MAC
     if (g_backgroundStage) { setActivationPolicyRaw(1, false); std::cout << "[HUB] own settings folder: runs in the background (no Dock icon, no window; the main hub's Other stages tab opens it)\n"; }
     else forceRegularActivationPolicy();
+    mMainHub = !hub_settings::isStage();
+    if (mMainHub) hub_settings::noteMainHubRunning();
+    watchAppOpened();
 #endif
 #if JUCE_WINDOWS
     windowsGuiSetup();
     if (g_backgroundStage) std::cout << "[HUB] own settings folder: runs in the background (no window; the main hub's Other stages tab opens it)\n";
 #endif
     // SHOW: a stage's window for the main hub's Open, the main hub's window for a stage's Main hub button
-    mQuitWatch = std::make_unique<QuitFileWatch>([this]() { quit(); }, [this](const juce::String& tab) {
-        if (!mWindow) return;
-        if (auto* content = dynamic_cast<HubContent*>(mWindow->getContentComponent()))
-            content->showTab(tab == "settings" ? "Settings" : tab == "stages" ? "Other stages" : "Status");
-       #if JUCE_MAC
-        setActivationPolicyRaw(g_backgroundStage ? 1 : 0, true);   // a background stage stays out of the Dock
-       #endif
-        if (mWindow->isMinimised()) mWindow->setMinimised(false);
-        mWindow->setVisible(true);
-        mWindow->toFront(true);
-    });
+    mQuitWatch = std::make_unique<QuitFileWatch>([this]() { quit(); }, [this](const juce::String& tab) { bringForward(tab); });
     if (firstLaunch) askFirstLaunch();
     else startHubAndWindow();
 }
+
+void HubJuceApp::bringForward(const juce::String& tab) {
+    if (!mWindow) return;
+    if (tab != "front")
+        if (auto* content = dynamic_cast<HubContent*>(mWindow->getContentComponent()))
+            content->showTab(tab == "settings" ? "Settings" : tab == "stages" ? "Other stages" : "Status");
+   #if JUCE_MAC
+    setActivationPolicyRaw(g_backgroundStage ? 1 : 0, true);   // a background stage stays out of the Dock
+   #endif
+    if (mWindow->isMinimised()) mWindow->setMinimised(false);
+    mWindow->setVisible(true);
+    mWindow->toFront(true);
+}
+
+#if JUCE_MAC
+// The app was opened while this copy runs (`reopened`), or a stage came forward some other way. The user means the
+// main hub: a stage hands the request on, or starts the main hub when none runs. Its own window opens on SHOW only.
+void HubJuceApp::appOpened(bool reopened) {
+    if (!g_backgroundStage) {
+        if (!reopened) return;
+        std::cout << "[HUB] app opened again: window forward\n";
+        bringForward("front");
+        return;
+    }
+    keepStageOutOfDock();
+    const long main = hub_settings::mainHubPid();
+    const char* how = reopened ? "app opened" : "stage activated";
+    std::string err;
+    if (main > 0) {
+        if (!reopened) return;   // its own window, or macOS picked it: nobody asked for the main hub
+        std::cout << "[HUB] " << how << ": the main hub runs (pid " << main << "), its window comes forward\n";
+        if (!hub_settings::showMainHub(err, "front")) std::cout << "[HUB] " << err << "\n";
+        activateProcess(main);
+        return;
+    }
+    if (hub_settings::mainHubStarting()) { std::cout << "[HUB] " << how << ": the main hub is starting\n"; return; }
+    if (!reopened) {
+        if (mWindow && mWindow->isVisible()) return;   // a click on its own window
+        const auto now = juce::Time::currentTimeMillis();
+        if (now - mStartedMainAtMs < 60000) return;    // not again and again when a main hub cannot stay up
+        mStartedMainAtMs = now;
+    }
+    std::cout << "[HUB] " << how << " and no main hub runs: starting it\n";
+    if (!hub_settings::startMainHub(err)) std::cout << "[HUB] could not start the main hub: " << err << "\n";
+}
+#endif
 
 // Nothing is hosted until the operator has named the group.
 void HubJuceApp::askFirstLaunch() {
@@ -3804,7 +3907,7 @@ void HubJuceApp::makeWindow() {
 #endif
 }
 
-// Close button and Quit. Windows asks first while players are on the stage; the Mac quits at once.
+// Close button and Quit. Windows asks first while players are on the stage, the Mac while players are on the other stages.
 void HubJuceApp::userRequestedStop() {
 #if JUCE_WINDOWS
     if (mHub && mHub->getNumConnectedPeers() > 0) {
@@ -3819,15 +3922,45 @@ void HubJuceApp::userRequestedStop() {
         return;
     }
 #endif
+#if JUCE_MAC
+    if (askBeforeQuit()) return;
+#endif
     hub_settings::stageQuitByOperator();   // a stage quit in its own window stays stopped
     quit();
 }
+
+#if JUCE_MAC
+// The main hub's other stages stop with it. True = players are on them and the question is up; its answer decides.
+bool HubJuceApp::askBeforeQuit() {
+    if (!mMainHub || mRelaunching || macSessionEnds()) return false;   // a restart keeps the stages, a log-out must not be held up
+    if (mStopAsked) { juce::ModalComponentManager::getInstance()->bringModalComponentsToFront(); return true; }
+    int players = 0, stages = 0;
+    for (const auto& st : hub_settings::otherStages())
+        if (st.running && !st.stopping && st.players > 0) { players += st.players; ++stages; }
+    if (players == 0) return false;
+    mStopAsked = true;
+    std::cout << "[HUB] quit asked for with " << players << " player(s) on " << stages << " other stage(s): asking first\n";
+    bringForward("front");
+    const juce::String text = juce::String(players) + (players == 1 ? " player is" : " players are") + " on your other "
+                            + (stages == 1 ? "stage" : "stages") + ". Quitting stops " + (stages == 1 ? "it" : "them")
+                            + " too. The stages start again when you open the hub.";
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Quit SonoBus RP Hub?", text, "Quit", "Cancel", mWindow.get(),
+        juce::ModalCallbackFunction::create([this](int result) {
+            mStopAsked = false;
+            std::cout << "[HUB] quit question: " << (result == 1 ? "quit" : "cancelled") << "\n";
+            if (result == 1) quit();
+        }));
+    return true;
+}
+#endif
 
 void HubJuceApp::anotherInstanceStarted(const juce::String&) {
 #if JUCE_WINDOWS
     if (!mWindow) return;
     if (mWindow->isMinimised()) mWindow->setMinimised(false);
     mWindow->toFront(true);
+#elif JUCE_MAC
+    if (mMainHub) appOpened(true);
 #endif
 }
 
@@ -4108,6 +4241,15 @@ void HubJuceApp::shutdown() {
     if (mHub) mHub->stop();
     mHub.reset();
     hub_settings::stopStageWatchdog();
+#if JUCE_MAC
+    if (mMainHub) {   // not set in a second copy that found the main hub running
+        // Left running, a stage would be what macOS brings forward the next time the app is opened. A restart of
+        // the hub itself leaves the stages alone.
+        if (mRelaunching) hub_settings::noteMainHubStarting();   // a stage that is opened meanwhile starts no other one
+        else hub_settings::stopStagesOnQuit();
+        hub_settings::noteMainHubStopped();
+    }
+#endif
     hub_settings::noteStageStoppedInOrder();   // a stage: this end was in order, no crash
 #if JUCE_WINDOWS
     std::cout << "[HUB] stopped\n";
@@ -4134,6 +4276,9 @@ void HubJuceApp::startWeb() {
 }
 
 void HubJuceApp::systemRequestedQuit() {
+#if JUCE_MAC
+    if (askBeforeQuit()) return;
+#endif
     quit();
 }
 

@@ -76,7 +76,7 @@ struct HubLaunchArgs {
 #else
     int webPort = 18080;            // Web status page (0 = off)
 #endif
-    std::string webPassword;        // web page password (user name is ignored); empty = the page stays off
+    std::string webPassword;        // web page password (user name is ignored); empty = no page, on Linux a page that says how to set one
     std::string location;           // Free text shown on the web page, e.g. "City, ST"
     std::string dumpPeer; int dumpSecs = 0;   // diagnostic audio dump (CLI only, never persisted)
     // Paced fan-out emission (staggers per-listener sends
@@ -238,7 +238,7 @@ void resolveServerEndpoint(const HubLaunchArgs& a, std::string& host, int& port)
 // stage looks for once a second and then quits cleanly. On a Mac or Windows computer a stage with its own folder
 // runs in the background (no window, no Dock icon); a SHOW file opens its window until it is closed. On Linux the stages are
 // child processes of the main hub inside its service: they stop with it and come back
-// with it. On every system the main hub, at its start, starts the stages again that were started and not stopped
+// with it. On a Mac they stop with it when the user quits it, not when it restarts itself. On every system the main hub, at its start, starts the stages again that were started and not stopped
 // by the operator; before an update replaces the program it stops them all, so they come back on the new one.
 // Each stage writes hub_status.json (players, bytes per second) every few seconds for the list.
 // Control path only.
@@ -277,7 +277,17 @@ bool forgetOtherStage(const juce::File& settingsFile, std::string& err);   // a 
 bool startOtherStage(const juce::File& settingsFile, std::string& err);
 bool stopOtherStage(const juce::File& settingsFile, std::string& err);
 bool showOtherStage(const juce::File& settingsFile, std::string& err, bool settings = false);   // Mac and Windows: SHOW file, the stage brings its window forward (at its Status, or its Settings tab)
-bool showMainHub(std::string& err);   // a stage: SHOW file in the main hub's folder, its window comes forward at Other stages
+bool showMainHub(std::string& err, const char* tab = "stages");   // a stage: SHOW file in the main hub's folder, its window comes forward at Other stages ("front": at the tab it is on)
+#if defined(__APPLE__)
+// Mac: every copy of the app is one app to the system, so opening it may reach a stage in the background.
+void noteMainHubStarting();          // a new main hub is on its way: nobody starts another for 10 s
+bool mainHubStarting();
+void noteMainHubRunning();           // main hub: hub.pid in its folder
+void noteMainHubStopped();
+long mainHubPid();                   // a stage: the process of its running main hub, 0 = none
+bool startMainHub(std::string& err); // a stage: starts its main hub
+void stopStagesOnQuit();             // main hub quit by the user (or a log-out): its stages stop with it and come back at its next start
+#endif
 int mainHubWebPort();                // a stage: the web page port of its main hub, 0 = none
 // Makes the folder and settings of a new stage, puts it on the list and starts it. `made` = what it got.
 bool createStage(const NewStage& in, OtherStage& made, std::string& err);

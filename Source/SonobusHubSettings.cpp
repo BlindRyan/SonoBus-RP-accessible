@@ -389,8 +389,13 @@ const char* tipFor(const std::string& key) {
         { "samplerate",         "The sample rate of the session. Every player follows the hub." },
         { "blocksize",          "Audio block size. Smaller blocks mean lower latency and a heavier load on every machine." },
         { "log_file",           "Where the hub writes its log. It starts a new file when this one reaches 50 MB." },
+      #if defined(SONOBUS_HUB_NOGUI)
+        { "web_port",           "Port for the hub's web page. 0 turns the page off, and only 0 does: this hub is run from its web page." },
+        { "web_password",       "Password for the hub's web page. If it is lost, set a new one on the hub's computer with --reset-web-password." },
+      #else
         { "web_port",           "Port for the hub's web page. 0 turns the page off. The page also needs a Web password." },
         { "web_password",       "Password for the hub's web page. Without one the web page stays off." },
+      #endif
         { "location",           "The stage's city, shown on the web page and in the stage directory. Required to list the stage." },
         { "location_city",      "The stage's city, shown on the web page and in the stage directory." },
         { "location_region",    "The state, province or region of that city. For the United States and Canada the two-letter code, for example GA or ON; elsewhere as you write it, for example HE or Hessen." },
@@ -1229,6 +1234,15 @@ static long livePid(const juce::File& dir) {
 #endif
 }
 
+// The port where a hub with these settings has a web page, 0 = none. On Linux only web_port 0 turns the page off.
+static int webPageAt(const HubLaunchArgs& a) {
+#if defined(SONOBUS_HUB_NOGUI)
+    return a.webPort;
+#else
+    return a.webPassword.empty() ? 0 : a.webPort;
+#endif
+}
+
 static OtherStage describeStage(const StageEntry& e) {
     OtherStage st;
     st.file = e.file;
@@ -1237,7 +1251,7 @@ static OtherStage describeStage(const StageEntry& e) {
     std::string err;
     if (!e.file.existsAsFile()) st.problem = "settings file not found";
     else if (!load(e.file, a, err)) st.problem = err.empty() ? "settings file cannot be read" : err;
-    else { st.group = a.groupName; st.locked = !a.groupPassword.empty(); st.serverPort = a.localServerPort; st.udpPort = a.udpPort; st.webPort = a.webPassword.empty() ? 0 : a.webPort; }
+    else { st.group = a.groupName; st.locked = !a.groupPassword.empty(); st.serverPort = a.localServerPort; st.udpPort = a.udpPort; st.webPort = webPageAt(a); }
     const juce::File dir = e.file.getParentDirectory();
     st.running = livePid(dir) > 0;
     st.stopping = st.running && dir.getChildFile("QUIT").existsAsFile();
@@ -1332,22 +1346,15 @@ static bool hubOwnEnv(const std::string& kv) {
     return kv.rfind("SB_TAPS_FILE=", 0) == 0 || kv.rfind("SB_AOO_", 0) == 0 || kv.rfind("SB_PLC_OFF=", 0) == 0;
 }
 
-bool startOtherStage(const juce::File& file, std::string& err) {
-    err.clear();
-    if (!canStartOtherStages()) { err = "only the main hub starts other stages"; return false; }
-    if (!listed(file)) { err = "that stage is not in the list"; return false; }
-    if (!file.existsAsFile()) { err = "settings file not found"; return false; }
-    const juce::File dir = file.getParentDirectory();
-    if (livePid(dir) > 0) { err = "that stage is running"; return false; }
-    dir.getChildFile("QUIT").deleteFile();
-    markStageOfThisHub(file);
-    noteStageLaunched(file);
-    if (!tWatchdogStart) noteStageStartedByOperator(file);
-    const std::string path = file.getFullPathName().toStdString();
 #if defined(__APPLE__)
-    // Through Launch Services, as a separate copy of this app (the same way a script would start it)
-    juce::File bundle = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
-    std::vector<std::string> args = { "/usr/bin/open", "-n", "-g", "-a", bundle.getFullPathName().toStdString(), "--args", "--settings-file", path };
+// Starts another copy of this app through Launch Services (the same way a script would), with its own environment.
+static bool openAnotherCopy(const std::vector<std::string>& appArgs, bool background, std::string& err) {
+    std::vector<std::string> args = { "/usr/bin/open", "-n" };
+    if (background) args.push_back("-g");
+    args.push_back("-a");
+    args.push_back(juce::File::getSpecialLocation(juce::File::currentApplicationFile).getFullPathName().toStdString());
+    if (!appArgs.empty()) args.push_back("--args");
+    args.insert(args.end(), appArgs.begin(), appArgs.end());
     std::vector<char*> cargv;
     for (auto& a : args) cargv.push_back(a.data());
     cargv.push_back(nullptr);
@@ -1372,6 +1379,24 @@ bool startOtherStage(const juce::File& file, std::string& err) {
     int status = 0;
     ::waitpid(pid, &status, 0);   // open returns as soon as Launch Services has the request
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) { err = "Launch Services refused to start it"; return false; }
+    return true;
+}
+#endif
+
+bool startOtherStage(const juce::File& file, std::string& err) {
+    err.clear();
+    if (!canStartOtherStages()) { err = "only the main hub starts other stages"; return false; }
+    if (!listed(file)) { err = "that stage is not in the list"; return false; }
+    if (!file.existsAsFile()) { err = "settings file not found"; return false; }
+    const juce::File dir = file.getParentDirectory();
+    if (livePid(dir) > 0) { err = "that stage is running"; return false; }
+    dir.getChildFile("QUIT").deleteFile();
+    markStageOfThisHub(file);
+    noteStageLaunched(file);
+    if (!tWatchdogStart) noteStageStartedByOperator(file);
+    const std::string path = file.getFullPathName().toStdString();
+#if defined(__APPLE__)
+    if (!openAnotherCopy({ "--settings-file", path }, true, err)) return false;
 #elif defined(_WIN32)
     const juce::String exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
     juce::String cmd = "\"" + exe + "\" --settings-file \"" + file.getFullPathName() + "\"";
@@ -1462,17 +1487,60 @@ bool showOtherStage(const juce::File& file, std::string& err, bool settings) {
 #endif
 }
 
-bool showMainHub(std::string& err) {
+bool showMainHub(std::string& err, const char* tab) {
     err.clear();
     const juce::File dir = stageMainFolder();
     if (dir == juce::File()) { err = "this hub is not a stage of a main hub"; return false; }
 #if defined(_WIN32)
     AllowSetForegroundWindow(ASFW_ANY);   // the main hub's window may come to the front
 #endif
-    if (!dir.getChildFile("SHOW").replaceWithText("stages\n", false, false, "\n")) { err = "could not write to " + dir.getFullPathName().toStdString(); return false; }
+    if (!dir.getChildFile("SHOW").replaceWithText(juce::String(tab) + "\n", false, false, "\n")) { err = "could not write to " + dir.getFullPathName().toStdString(); return false; }
     std::cout << "[HUB-STAGES] main hub window asked forward (SHOW written)\n";
     return true;
 }
+
+#if defined(__APPLE__)
+// ── Main hub and stages as copies of one Mac app ──
+// macOS brings any running copy forward when the app is opened, also a stage in the background. So the main hub
+// leaves its hub.pid too, and STARTING while a new one is on its way: a stage that is opened knows what to do.
+static juce::File mainStartingFile() { return mainDataDir().getChildFile("STARTING"); }
+
+void noteMainHubStarting() { mainStartingFile().replaceWithText("starting\n", false, false, "\n"); }
+bool mainHubStarting() {
+    const juce::File f = mainStartingFile();
+    return f.existsAsFile() && std::llabs((long long) (juce::Time::currentTimeMillis() - f.getLastModificationTime().toMilliseconds())) < 10000;
+}
+void noteMainHubRunning() {
+    dataDir().getChildFile("hub.pid").replaceWithText(juce::String((juce::int64) getpid()) + "\n", false, false, "\n");
+    mainStartingFile().deleteFile();
+}
+void noteMainHubStopped() {
+    const juce::File f = dataDir().getChildFile("hub.pid");
+    if (f.loadFileAsString().trim().getLargeIntValue() == (juce::int64) getpid()) f.deleteFile();
+}
+
+long mainHubPid() {
+    if (!isStage()) return 0;
+    const long pid = livePid(stageMainFolder());
+    return pid == (long) getpid() ? 0 : pid;
+}
+
+bool startMainHub(std::string& err) {
+    err.clear();
+    const juce::File dir = stageMainFolder();
+    if (dir == juce::File()) { err = "this hub is not a stage of a main hub"; return false; }
+    std::vector<std::string> args;   // none: the main hub of the default folder
+    if (!samePlace(dir, defaultDataDir())) {
+        const juce::File file = dir.getChildFile("hub_settings.json");
+        if (!file.existsAsFile()) { err = "no settings file in " + dir.getFullPathName().toStdString(); return false; }
+        args = { "--settings-file", file.getFullPathName().toStdString() };
+    }
+    noteMainHubStarting();
+    if (openAnotherCopy(args, false, err)) return true;
+    mainStartingFile().deleteFile();
+    return false;
+}
+#endif
 
 // ── New stage / Delete stage ──
 // Folder name from the stage name: lower-case letters, digits and single dashes.
@@ -1548,12 +1616,12 @@ std::string stagesForwardHelp() {
     std::string ignored;
     load(mainSettingsFile(), mine, ignored);
     std::set<int> ports = { mine.localServerPort, mine.udpPort }, web;
-    if (!mine.webPassword.empty()) web.insert(mine.webPort);
+    web.insert(webPageAt(mine));   // portRanges leaves out 0
     for (const auto& e : stageEntries()) {
         HubLaunchArgs o;
         if (!load(e.file, o, ignored)) continue;
         ports.insert({ o.localServerPort, o.udpPort });
-        if (!o.webPassword.empty()) web.insert(o.webPort);
+        web.insert(webPageAt(o));
     }
     const auto ranges = portRanges(ports), webRanges = portRanges(web);
 #if defined(__APPLE__) || defined(_WIN32)
@@ -1599,7 +1667,7 @@ int mainHubWebPort() {
         at = now;
         HubLaunchArgs a;
         std::string ignored;
-        port = load(stageMainFolder().getChildFile("hub_settings.json"), a, ignored) && !a.webPassword.empty() ? a.webPort : 0;
+        port = load(stageMainFolder().getChildFile("hub_settings.json"), a, ignored) ? webPageAt(a) : 0;
     }
     return port;
 }
@@ -1647,8 +1715,9 @@ bool createStage(const NewStage& in, OtherStage& made, std::string& err) {
     const int serverPort = nextFreeStagePair(mainServerPort, used);
     if (serverPort == 0) { err = "no free pair of ports found"; return false; }
     const std::string webPassword = !in.webPassword.empty() ? in.webPassword : a.webPassword;
-    int webPort = 0;   // no password = no web page
-    if (!webPassword.empty()) {
+    int webPort = 0;
+    a.webPassword = webPassword;
+    if (!webPassword.empty() || webPageAt(a) > 0) {
         for (int p = 18080; p < 18180; ++p) if (!used.count(p) && tcpPortFree(p)) { webPort = p; break; }
         if (webPort == 0) { err = "no free web page port found"; return false; }
     }
@@ -1875,21 +1944,25 @@ void restartStartedStages() {
         }, err);
     }
     for (const auto& e : savedStageEntries()) {
-        if (!e.run || !e.file.existsAsFile() || livePid(e.file.getParentDirectory()) > 0) continue;
+        if (!e.run || !e.file.existsAsFile()) continue;
+        if (const long pid = livePid(e.file.getParentDirectory()); pid > 0) {
+            std::cout << "[HUB-STAGES] runs already (pid " << pid << "): " << e.file.getFullPathName() << "\n";
+            continue;
+        }
         std::string err;
         if (startOtherStage(e.file, err)) std::cout << "[HUB-STAGES] started again: " << e.file.getFullPathName() << "\n";
         else std::cout << "[HUB-STAGES] could not start " << e.file.getFullPathName() << " again: " << err << "\n";
     }
 }
 
-// Stops every running stage and leaves it marked as started, so the next start of the main hub brings it back.
+// Stops every running stage. A stage marks itself as started when it starts and that mark stays, so the next start of
+// the main hub brings it back; one the operator has just stopped has lost its mark and stays stopped.
 static int stopStagesKeepStarted(const char* why) {
     if (!canManageOtherStages()) return 0;
     std::vector<juce::File> dirs;
     for (const auto& e : stageEntries()) {
         const juce::File dir = e.file.getParentDirectory();
         if (livePid(dir) <= 0) continue;
-        markStageStarted(e.file, true);
         dir.getChildFile("QUIT").replaceWithText("quit\n", false, false, "\n");
         dirs.push_back(dir);
     }
@@ -1899,6 +1972,8 @@ static int stopStagesKeepStarted(const char* why) {
         bool any = false;
         for (const auto& d : dirs) if (livePid(d) > 0) any = true;
         if (!any) break;
+        if (i == 30)   // a stage still starting up clears the first request
+            for (const auto& d : dirs) if (livePid(d) > 0) d.getChildFile("QUIT").replaceWithText("quit\n", false, false, "\n");
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     for (const auto& d : dirs) if (livePid(d) > 0) std::cout << "[HUB-STAGES] still running after 25 s: " << d.getFullPathName() << "\n";
@@ -1926,6 +2001,14 @@ void stopChildStages() {
     stopStagesKeepStarted("with this hub");
 #endif
 }
+
+#if defined(__APPLE__)
+void stopStagesOnQuit() {
+    pauseStageWatchdog(true);
+    const int n = stopStagesKeepStarted("with this hub");
+    if (n > 0) std::cout << "[HUB-STAGES] this hub quits: its " << n << " other stage(s) start again at its next start\n";
+}
+#endif
 
 int stopStagesForUpdate() { pauseStageWatchdog(true); return stopStagesKeepStarted("for the update: they start again with the new hub"); }
 
